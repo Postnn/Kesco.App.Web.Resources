@@ -1,14 +1,424 @@
 @page "/"
+@page "/Search"
+@page "/Search.aspx"
+@using Clayzor.Lib.Entities.Tree
+@using Dapper
+@using Clayzor.Lib.Web.Controls.Components.Tree.State
+@using Clayzor.Lib.Web.Controls.Services
+@using Clayzor.Lib.DALC
+@using Microsoft.Data.SqlClient
+@inject NavigationManager Navigation
+@inject IConfiguration Config
+@inject DbManager ResourcesDb
+@inject ClayTreeMemoryStateStore TreeStore
+@inject AuthenticationStateProvider Auth
+@inject IDialogService Dialogs
+@inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>Справочник ресурсов</PageTitle>
-
-<div class="d-flex align-center justify-space-between">
-    <MudText Typo="Typo.h6" HtmlTag="h1">Справочник ресурсов</MudText>
-    @EntityFormActions
-</div>
+<ClaySearchPage Title="Справочник ресурсов">
+    <ClayTreePanel TreeLabel="Ресурсы">
+        <Tree>
+            @if (_busy && _tree == null)
+            {
+                <MudProgressLinear Indeterminate="true" />
+            }
+            @if (_tree != null && _options != null)
+            {
+                <div class="clay-search-toolbar territorial-search-tree-actions">
+                    <span class="clay-tree-panel-title">Ресурсы</span>
+                    <div class="d-flex align-center clay-tree-external-toolbar">
+                        <div class="resources-search flex-grow-1" @onkeydown="SearchKeyAsync">
+                            <ClayText @bind-Value="_input" Options="_searchOptions" />
+                        </div>
+                        <MudBadge Content="@(_view?.ActiveFilterCount ?? 0)" Visible="@(_view?.ActiveFilterCount > 0)" Color="Color.Primary" Overlap="true">
+                            <ClayButton Icon="@Icons.Material.Filled.FilterList" Text="@(_view?.FilterTooltip ?? "Фильтр")"
+                                        OnClick="@(() => _view!.OpenFilterDialogAsync())" />
+                        </MudBadge>
+                        @if (_view?.HasActiveFilter == true || !string.IsNullOrEmpty(_input) || !string.IsNullOrEmpty(_view?.QuickSearchText))
+                        {
+                            <ClayButton Icon="@Icons.Material.Filled.Close" Text="Очистить фильтр и поиск" OnClick="ClearAsync" />
+                        }
+                        <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить дерево" OnClick="RefreshAsync" />
+                    </div>
+                </div>
+                @if (!_busy && _applied?.HasTreeFilter == true)
+                {
+                    <div class="clay-search-summary clay-tree-toolbar-info" role="status">
+                        @if (_tree.Result.Count == 0)
+                        {
+                            <span>Ресурсы не найдены. Измените условия или сбросьте поиск.</span>
+                        }
+                        else if (_tree.Result.Count > 100)
+                        {
+                            <span>Найдено ресурсов: @_tree.Result.Count. Показаны первые 100. Уточните фильтр.</span>
+                        }
+                        else
+                        {
+                            <span>Найдено ресурсов: @_tree.Result.Count. Показано: @_tree.Result.Matches.Count.</span>
+                        }
+                    </div>
+                }
+                <ClayTreeView @key="_tree" @ref="_view" Options="_options" DataSource="_tree" CustomStateStore="_tree"
+                              OnNodeClick="SelectNode">
+                    <NodeTemplate Context="node">
+                        @if (Picker && CanChoose(node))
+                        {
+                            <ClayButton Text="Выбрать ресурс" Icon="@Icons.Material.Filled.ArrowBack"
+                                        OnClick="@(() => ReturnAsync((int)node.RawId!))" />
+                        }
+                        <span class="clay-tree-node-text" data-clay-tree-caption
+                              @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true"
+                              @ondblclick="@(() => ReturnAsync((int)node.RawId!))"><span class="resource-code">(@node.Id)</span> @node.Text</span>
+                    </NodeTemplate>
+                </ClayTreeView>
+            }
+        </Tree>
+        <Details>
+            <div class="d-flex flex-column gap-2 pa-2">
+                @if (_message != null)
+                {
+                    <MudAlert Severity="Severity.Warning">@_message</MudAlert>
+                }
+                @if (_entry != null)
+                {
+                    <div class="d-flex align-center flex-wrap gap-2">
+                        <ClayButton Icon="@Icons.Material.Filled.Business" Text="Организации" OnClick="FilterAsync" Disabled="@(!Enabled || _entry.Organisations != null)" />
+                        @if (_persons.Ids.Count > 0)
+                        {
+                            <ClayCheckbox State="_persons.Enabled" Disabled="@(!Enabled || _entry.Organisations != null)"
+                                StateChanged="@(x => _persons = _persons with { Enabled = x == true })"
+                                Label="@($"Учитывать организации ({_persons.Ids.Count})")" />
+                        }
+                        else if (_persons.Enabled)
+                        {
+                            <span>Только неиспользуемые ресурсы</span>
+                        }
+                    </div>
+                    @if (Dirty)
+                    {
+                        <MudAlert Severity="Severity.Info">Фильтр изменён. Обновите дерево.</MudAlert>
+                    }
+                    else if (_tree is { } tree)
+                    {
+                        @if (_selected is { } row)
+                        {
+                            <MudText Typo="Typo.h5" HtmlTag="h2" Class="clay-page-title mt-2 mb-3">@row.Name</MudText>
+                            <MudText>Код ресурса: @row.Id</MudText>
+                            @if (row.LatinName.Length > 0) { <MudText>[en] @row.LatinName</MudText> }
+                            @if (Picker)
+                            {
+                                <ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать" Disabled="@(!Enabled)" OnClick="@(() => ReturnAsync(row.Id))" />
+                            }
+                        }
+                    }
+                }
+                @if (Picker)
+                {
+                    <ClayButton Icon="@Icons.Material.Filled.Close" Text="Отмена" Disabled="@_sending" OnClick="CancelAsync" />
+                }
+            </div>
+        </Details>
+    </ClayTreePanel>
+</ClaySearchPage>
 
 @code {
-    /// <summary>Общие действия формы Clayzor.</summary>
-    [CascadingParameter(Name = "EntityFormActions")]
-    public RenderFragment? EntityFormActions { get; set; }
+    [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+    private readonly ClayTextOptions _searchOptions = new() { Placeholder = "Быстрый поиск", MaxLength = 500, Immediate = true };
+    private string? _input;
+    private bool _focusPending;
+    private bool _urlFilter;
+    private string? _where;
+    private DynamicParameters _parameters = new();
+    private ResourceEntry? _entry;
+    private ResourceQuery? _applied;
+    private ResourcePersons _persons = new(false, false, []);
+    private ResourceTree? _tree;
+    private ClayTreeView? _view;
+    private ClayTreeOptions? _options;
+    private ResourceNode? _selected;
+    private string? _message;
+    private bool _busy, _sending, _disposed, _firstQuery;
+    private int _revision, _actor;
+    private CancellationTokenSource? _pending;
+    private bool Enabled => _entry != null && !_sending && !_disposed && _actor > 0;
+    private bool Picker => _entry?.Return is ResourceReturn.Clay or ResourceReturn.Mvc;
+    private bool Dirty => _applied != null && _persons != _applied.Persons;
+
+    /// <inheritdoc />
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task<int> ActorAsync(CancellationToken ct)
+    {
+        var name = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+        return (await Clayzor.Lib.Entities.Inventory.Employee.GetCurrentAsync(UsersDb, name, ct))?.Id ?? 0;
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusPending || _view == null) return;
+        _focusPending = false;
+        await JS.InvokeAsync<bool>("clayGridInline.focusFirst", ".resources-search input");
+    }
+
+    private async Task SearchKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key != "Enter" || e.Repeat || !Enabled || _view == null) return;
+        var text = _input?.Trim() ?? "";
+        if (_urlFilter)
+        {
+            _urlFilter = false;
+            await _view.ClearFilterAsync();
+        }
+        if (_view.QuickSearchText != text) await _view.QuickSearchAsync(text);
+        else await RefreshAsync();
+    }
+
+    private async Task ClearAsync()
+    {
+        if (!Enabled || _view == null) return;
+        _input = "";
+        _urlFilter = false;
+        if (_view.HasActiveFilter) await _view.ClearFilterAsync();
+        if (_view.QuickSearchText.Length != 0) await _view.QuickSearchAsync("");
+    }
+
+    private Task RefreshAsync()
+    {
+        if (Enabled && _options != null) _options.RootId = (_persons, _revision);
+        return Task.CompletedTask;
+    }
+
+    private CancellationToken Begin()
+    {
+        _revision++;
+        _pending?.Cancel();
+        _pending?.Dispose();
+        _pending = new();
+        _selected = null;
+        _message = null;
+        _busy = true;
+        return _pending.Token;
+    }
+
+    private async Task LoadAsync()
+    {
+        var ct = Begin();
+        var generation = _revision;
+        _tree = null;
+        _actor = 0;
+        _entry = null;
+        _applied = null;
+        _sending = false;
+        try
+        {
+            var entry = ResourceEntry.Parse(new Uri(Navigation.Uri), Config);
+            if (entry.Return is ResourceReturn.Accounting or ResourceReturn.Legacy)
+                throw new FormatException("Для этого режима используйте прежнюю форму выбора ресурсов.");
+            var actor = await ActorAsync(ct);
+            if (generation != _revision) return;
+            if (actor == 0) throw new FormatException("Не удалось подтвердить текущего сотрудника.");
+            var prefs = await ResourceSearch.SettingsAsync(UsersDb, entry.Clid, ct);
+            if (generation != _revision) return;
+            var query = entry.Initial(prefs);
+            _entry = entry;
+            _actor = actor;
+            _applied = query;
+            _persons = query.Persons;
+            _firstQuery = true;
+            _input = query.Text;
+            _urlFilter = query.Text.Length != 0;
+            _focusPending = true;
+            _options = new ClayTreeOptions
+            {
+                TreeId = $"resources-{actor}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
+                SelectSql = SQLQueries.SELECT_ResourceTree, HierarchyMode = ClayTreeHierarchyMode.NestedSet,
+                RootId = _persons,
+                Schema = new() { ParentColumn = "Parent", IdColumn = "Id", TextColumn = "QuickText", LeftColumn = "L", RightColumn = "R" },
+                OrderBy = "L", ShowLines = true, PersistExpandedState = true,
+                AccessibleLabel = "Ресурсы", ShowFilterToolbar = false, MaxFilterRecords = 100,
+                EnableDragDrop = entry.Return == ResourceReturn.Browse && entry.Scope.Roots.Count == 0,
+                ReparentNodeAsync = ReparentAsync, ReorderNodeAsync = ReorderAsync,
+                FilterColumns =
+                [
+                    new() { SqlName = "Name", UrlKey = entry.Restore == null ? "search" : null, DisplayName = "Ресурс", ColumnType = ColumnType.Text },
+                    new() { SqlName = "LatinName", DisplayName = "Международное название", ColumnType = ColumnType.Text },
+                    new() { SqlName = "Id", DisplayName = "Код ресурса", ColumnType = ColumnType.Number }
+                ]
+            };
+            var source = new ResourceTree(new([], new HashSet<int>(), 0), query, TreeStore)
+            {
+                OpenBranches = () => _view!.ExpandedIds,
+                Children = (parent, token) => ResourceSearch.LevelAsync(ResourcesDb, _applied!, parent, token),
+                Search = (where, parameters, limit) => ReferenceEquals(_entry, entry)
+                    ? ApplyAsync(where, parameters, limit) : Task.CompletedTask
+            };
+            _tree = source;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (FormatException e) { if (generation == _revision) _message = e.Message; }
+        catch (SqlException) { /* ClayErrorBar */ }
+        finally { if (generation == _revision) _busy = false; }
+    }
+
+    private Task<ResourceResult> ReadAsync(ResourceQuery query, string? where, DynamicParameters parameters,
+        CancellationToken token, int limit = 100) =>
+        ResourceSearch.ReadAsync(ResourcesDb, query, token, args =>
+        {
+            args.AddDynamicParams(parameters);
+            return where;
+        }, limit);
+
+    private async Task ApplyAsync(string? where, DynamicParameters parameters, int limit)
+    {
+        if (!Enabled || _tree == null || _applied == null) return;
+        var ct = Begin();
+        var version = _revision;
+        var initial = _firstQuery;
+        _firstQuery = false;
+        var text = _view?.QuickSearchText ?? "";
+        var predicate = where;
+        if (_urlFilter && where != null && where.StartsWith("Name LIKE @p0 ", StringComparison.Ordinal)
+            && parameters.ParameterNames.Count() == 1)
+        {
+            text = _entry!.Text;
+            predicate = null;
+        }
+        var query = _applied with { Text = text, Contains = false, Restore = initial ? _entry!.Restore : null,
+            Persons = _persons, HasTreeFilter = where != null };
+        _tree.SetResult(new([], new HashSet<int>(), 0), query);
+        try
+        {
+            if (!initial && await ActorAsync(ct) != _actor)
+                throw new FormatException("Не удалось подтвердить текущего сотрудника.");
+            if (version != _revision) return;
+            ResourceResult result;
+            if (where == null && query.Restore == null)
+            {
+                var rows = await ResourceSearch.LevelAsync(ResourcesDb, query, null, ct);
+                result = new(rows, rows.Where(x => x.TextMatch).Select(x => x.Id).ToHashSet(), rows.Length);
+            }
+            else result = await ReadAsync(query, predicate, parameters, ct, limit);
+            if (version != _revision) return;
+            _applied = query;
+            _where = predicate;
+            _parameters = parameters;
+            _selected = result.Nodes.FirstOrDefault(x => x.Id == query.Restore);
+            _tree.SetResult(result, query);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (FormatException e) { if (version == _revision) _message = e.Message; }
+        catch (SqlException) { /* ClayErrorBar */ }
+        finally
+        {
+            if (version == _revision) { _busy = false; await InvokeAsync(StateHasChanged); }
+        }
+    }
+
+    private Task<bool> ReparentAsync(ClayTreeNode node, ClayTreeNode? parent) =>
+        MoveAsync(node, parent?.RawId is int id ? _tree?.Find(id) : null, false);
+
+    private Task<bool> ReorderAsync(ClayTreeNode node, long left) =>
+        MoveAsync(node, node.Parent?.RawId is int parent ? _tree?.FindSibling(parent, left) : null, true);
+
+    private async Task<bool> MoveAsync(ClayTreeNode node, ResourceNode? target, bool reorder)
+    {
+        if (!Enabled || _busy || Picker || _entry!.Scope.Roots.Count != 0 || node.RawId is not int id ||
+            _tree?.Find(id) is not { } source) return false;
+        if (_applied?.HasTreeFilter == true || _persons.Enabled || Dirty || _applied?.Restore != null)
+            _message = "Перед перемещением сбросьте фильтр и обновите дерево.";
+        else if (target == null)
+            _message = "Перемещение на верхний уровень невозможно.";
+        else
+        {
+            var version = _revision;
+            var ct = _pending!.Token;
+            try
+            {
+                var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+                if (await ActorAsync(ct) != _actor || version != _revision || _disposed || Dirty) return false;
+                var error = await ResourceSearch.MoveAsync(ResourcesDb, _actor, login, source, target, reorder, ct);
+                if (version != _revision) return false;
+                _message = error;
+                if (error == null) _selected = null;
+                await InvokeAsync(StateHasChanged);
+                return error == null;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
+        }
+        await InvokeAsync(StateHasChanged);
+        return false;
+    }
+
+    private async Task FilterAsync()
+    {
+        if (!Enabled || _entry!.Organisations != null) return;
+        var version = _revision;
+        var dialog = await Dialogs.ShowAsync<FilterOrgs>("Организации",
+            new DialogParameters { [nameof(FilterOrgs.Initial)] = _persons });
+        if (await dialog.Result is { Canceled: false, Data: ResourcePersons value } && version == _revision)
+        {
+            _persons = value;
+            await RefreshAsync();
+        }
+    }
+
+    private bool CanChoose(ClayTreeNode node) => Enabled && !_busy && !Dirty &&
+        node.RawId is int id && IsSelectable(id);
+
+    private bool IsSelectable(int id) => _tree?.Find(id) is { TextMatch: true } &&
+        (_applied?.HasTreeFilter != true || _tree.Result.Matches.Contains(id));
+
+    private void SelectNode(ClayTreeNode node) =>
+        _selected = CanChoose(node) ? _tree!.Find((int)node.RawId!) : null;
+
+    private async Task ReturnAsync(int id)
+    {
+        if (!Picker || !Enabled || _busy || Dirty || !IsSelectable(id)) return;
+        var version = _revision;
+        var token = _pending!.Token;
+        _sending = true;
+        var sent = false;
+        try
+        {
+            var item = _applied!.HasTreeFilter
+                ? (await ReadAsync(_applied, _where, _parameters, token)).Nodes.FirstOrDefault(x => x.Id == id && x.TextMatch)
+                : await ResourceSearch.ChoiceAsync(ResourcesDb, _applied, id, token);
+            if (version != _revision || Dirty) return;
+            if (item == null || await ActorAsync(token) != _actor)
+            {
+                _message = "Ресурс или права изменились. Обновите результаты.";
+                _tree!.SetResult(new([], new HashSet<int>(), 0), _applied!);
+                return;
+            }
+            if (version != _revision || Dirty) return;
+            sent = _entry!.Return == ResourceReturn.Clay
+                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, _entry.RequestId, id)
+                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, new[] { new { value = id, label = item.Name } }, false);
+            if (!sent) _message = "Не удалось передать ресурс в исходное окно.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (SqlException) { /* ClayErrorBar */ }
+        catch (FormatException e) { if (version == _revision) _message = e.Message; }
+        catch (JSException) { if (version == _revision) _message = "Исходное окно недоступно."; }
+        finally { if (version == _revision) _sending = sent; }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_sending || !Picker) return;
+        if (_entry!.Return == ResourceReturn.Clay) await JS.InvokeVoidAsync("claySelectAdvancedSearch.close");
+        else await ClayDialogResult.ReturnAsync(JS, Navigation, Config, 0, false);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _disposed = true;
+        _revision++;
+        _pending?.Cancel();
+        _pending?.Dispose();
+    }
 }
