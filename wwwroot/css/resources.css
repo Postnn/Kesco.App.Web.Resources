@@ -2,6 +2,8 @@
     color: #aaa;
 }
 
-.resources-search {
-    min-width: 0;
+/* Как в Locations, ширину панели определяет свободное место, включая место под очистку. */
+.clay-search-toolbar > .resources-search {
+    flex: 1 1 220px;
+    justify-content: flex-end;
 }
