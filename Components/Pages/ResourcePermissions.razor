@@ -1,25 +1,42 @@
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Inventory
 @inject DbManager ResourcesDb
+@inject IDialogService Dialogs
 @implements IDisposable
 
-<ClayToolbarButton Options="_button" OnClick="ReadAsync" Disabled="@_busy" />
-@if (_missing)
+@if (_rights != null && _employees != null)
 {
-    <MudAlert Severity="Severity.Warning">Ресурс больше недоступен. Обновите дерево.</MudAlert>
+    <ClaySelect @key="_revision" TItem="ResourceOption" TValue="int?" DataSource="_employees" Options="_lookup"
+                ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" ValueChanged="AddAsync" />
+}
+@if (_missing && !_warningClosed)
+{
+    <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warningClosed = true)">Ресурс больше недоступен. Обновите дерево.</MudAlert>
 }
 @if (_access is not null)
 {
-    <ClayGrid TEntity="ResourceGrant" Items="_access.Grants" Options="_options">
+    <ClayGrid TEntity="ResourceGrant" Items="_rows" Options="_options">
         <ColumnDefs>
+            <ClayColumnDef ColumnId="0" SqlName="EmployeeId" DisplayName="" />
             <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Сотрудник" />
+            <ClayColumnDef ColumnId="4" SqlName="Editor" DisplayName="Изменил" />
             <ClayColumnDef ColumnId="2" SqlName="Admin" DisplayName="Может давать права" />
             <ClayColumnDef ColumnId="3" SqlName="Inherited" DisplayName="Наследуется" />
         </ColumnDefs>
         <Columns>
+            <ClayColumn TEntity="ResourceGrant" ColumnId="0">
+                <CellTemplate>
+                    @if (_rights?.CanEdit(context.Item.EmployeeId) == true && _rights.Direct(context.Item.EmployeeId))
+                    {
+                        <ClayButton Icon="@Icons.Material.Filled.Close" Text="Отозвать право" OnClick="@(() => EditAsync(context.Item, null))" />
+                    }
+                </CellTemplate>
+            </ClayColumn>
             <ClayColumn TEntity="ResourceGrant" ColumnId="1" TextSelector="@(row => row.Name)" />
+            <ClayColumn TEntity="ResourceGrant" ColumnId="4" TextSelector="@(row => string.Concat(row.Editor, " ", row.Edited?.ToString("dd.MM.yyyy HH:mm:ss")))" />
             <ClayColumn TEntity="ResourceGrant" ColumnId="2">
-                <CellTemplate><ClayCheckbox ReadOnly="true" State="context.Item.Admin" /></CellTemplate>
+                <CellTemplate><ClayCheckbox ReadOnly="@(_rights?.CanEdit(context.Item.EmployeeId) != true || context.Item.Inherited && context.Item.Admin)"
+                        State="context.Item.Admin" StateChanged="@(x => EditAsync(context.Item, x == true))" /></CellTemplate>
             </ClayColumn>
             <ClayColumn TEntity="ResourceGrant" ColumnId="3">
                 <CellTemplate><ClayCheckbox ReadOnly="true" State="context.Item.Inherited" /></CellTemplate>
@@ -29,13 +46,63 @@
 }
 
 @code {
+    private bool _warningClosed;
     [Inject(Key = "DS_person")] private DbManager PersonsDb { get; set; } = null!;
     /// <summary>Ресурс из текущей выдачи дерева.</summary>
     [Parameter, EditorRequired] public int ResourceId { get; set; }
     /// <summary>Текущий сотрудник формы поиска.</summary>
     [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly ClayToolbarButtonOptions _button = new() { Text = "Права доступа", Icon = Icons.Material.Filled.AdminPanelSettings };
+    [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
+    /// <summary>Загрузка данных только при первом входе на вкладку.</summary>
+    [Parameter] public bool Active { get; set; }
+    /// <summary>Уведомление для панели сохранения.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+    /// <summary>Есть правки до общего сохранения.</summary>
+    public bool Modified => _rights?.Modified == true;
+    /// <summary>Пакет проверяется в транзакции карточки.</summary>
+    public string? Changes() => _rights?.Changes();
+    private ResourceRights? _rights;
+    private ResourceEmployees? _employees;
+    private IReadOnlyList<ResourceGrant> _rows = [];
+    private readonly ClaySelectOptions _lookup = new() { Label = "Добавить сотрудника", LabelPlacement = ClayLabelPlacement.Left };
+    private int _revision;
+
+    /// <inheritdoc />
+    protected override Task OnParametersSetAsync() => Active && _access == null && !_missing && !_busy ? ReadAsync() : Task.CompletedTask;
+
+    private async Task AddAsync(int? id)
+    {
+        if (_rights == null || _employees == null || id is not > 0) return;
+        _revision++;
+        if (_rows.Any(x => x.EmployeeId == id) || !_rights.CanEdit(id.Value)) return;
+        try
+        {
+            if (await _employees.GetByIdAsync(id, _lifetime.Token) is not { } person) return;
+            _rights.Set(person.Id, person.Name, false);
+            _rows = _rights.Rows();
+            await Changed.InvokeAsync();
+        }
+        catch (Microsoft.Data.SqlClient.SqlException) { /* DbManager */ }
+    }
+
+    private async Task EditAsync(ResourceGrant row, bool? admin)
+    {
+        if (_rights?.CanEdit(row.EmployeeId) != true) return;
+        var message = admin switch
+        {
+            null => $"Отозвать прямое право сотрудника «{row.Name}»?",
+            true => $"Разрешить сотруднику «{row.Name}» давать права?",
+            false => $"Запретить сотруднику «{row.Name}» давать права?"
+        };
+        var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Права на редактирование",
+            new DialogParameters { [nameof(ConfirmDialog.Message)] = message },
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
+        if (await dialog.Result is not { Canceled: false }) return;
+        _rights.Set(row.EmployeeId, row.Name, admin);
+        _rows = _rights.Rows();
+        await Changed.InvokeAsync();
+    }
     private readonly ClayGridOptions _options = new()
     {
         Id = "resource-rights", ShowToolbar = false, ShowPagination = false, AllowSorting = false,
@@ -57,6 +124,12 @@
             if (token.IsCancellationRequested) return;
             _access = access;
             _missing = access == null;
+            _rows = access?.Grants ?? [];
+            if (access is { Editable: true, Adminable: true, MenuAccess: true })
+            {
+                _rights = await ResourceRights.ReadAsync(ResourcesDb, ResourceId, CurrentUser.Id, access.Grants);
+                _employees = new ResourceEmployees(UsersDb);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Microsoft.Data.SqlClient.SqlException) { /* Контекст сохранён DbManager для ClayErrorBar. */ }

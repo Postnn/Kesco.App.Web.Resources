@@ -35,9 +35,9 @@
                     </div>
                 }
             }
-            @if (_error != null)
+            @if (_error != null && !_warningClosed)
             {
-                <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+                <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warningClosed = true)">@_error</MudAlert>
             }
         </div>
     </DialogContent>
@@ -50,6 +50,7 @@
 </MudDialog>
 
 @code {
+    private bool _warningClosed;
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
     /// <summary>Исходный фильтр остаётся неизменным при отмене.</summary>
     [Parameter, EditorRequired] public ResourcePersons Initial { get; set; } = null!;

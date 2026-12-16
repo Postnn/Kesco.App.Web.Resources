@@ -1,0 +1,45 @@
+@using Clayzor.Lib.DALC
+@using Microsoft.Data.SqlClient
+
+<ClayMenu @ref="_menu" Icon="@Icons.Material.Filled.MoreVert" Class="clay-tree-node-menu"
+          AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" OnBeforeOpen="CheckAsync">
+    @if (!_allowed)
+    {
+        <MudMenuItem Icon="@Icons.Material.Filled.Visibility" OnClick="@(() => RunAsync(ResourceAction.Open))">Открыть</MudMenuItem>
+    }
+    else
+    {
+        <MudMenuItem Icon="@Icons.Material.Filled.Edit" OnClick="@(() => RunAsync(ResourceAction.Open))">Редактировать</MudMenuItem>
+        <MudMenuItem Icon="@Icons.Material.Filled.Add" OnClick="@(() => RunAsync(ResourceAction.Child))">Добавить дочерний</MudMenuItem>
+        @if (Row.Parent is > 0)
+        {
+            <MudMenuItem Icon="@Icons.Material.Filled.ContentCopy" OnClick="@(() => RunAsync(ResourceAction.Copy))">Копировать</MudMenuItem>
+            <MudMenuItem Icon="@Icons.Material.Filled.Delete" OnClick="@(() => RunAsync(ResourceAction.Delete))">Удалить</MudMenuItem>
+        }
+    }
+</ClayMenu>
+
+@code {
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    /// <summary>Ресурс, для которого открывается меню.</summary>
+    [Parameter, EditorRequired] public ResourceNode Row { get; set; } = null!;
+    /// <summary>Код сотрудника из DS_user.</summary>
+    [Parameter] public int Actor { get; set; }
+    /// <summary>Передача выбранной операции странице.</summary>
+    [Parameter] public EventCallback<ResourceAction> Execute { get; set; }
+    private ClayMenu _menu = null!;
+    private bool _allowed;
+
+    private async Task CheckAsync()
+    {
+        _allowed = false;
+        try { _allowed = await ResourceNode.MenuAsync(Persons, Row.Id, Actor); }
+        catch (SqlException) { /* DbManager передал ошибку в ClayErrorBar. */ }
+    }
+
+    private async Task RunAsync(ResourceAction action)
+    {
+        await _menu.CloseAsync();
+        await Execute.InvokeAsync(action);
+    }
+}

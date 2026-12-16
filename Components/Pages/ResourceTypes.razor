@@ -1,0 +1,81 @@
+@using Microsoft.Data.SqlClient
+@inject ResourceDetails Details
+@inject IDialogService Dialogs
+
+@if (Row.Editable)
+{
+    <ClaySelect @key="_revision" TItem="ResourceKind" TValue="int?" DataSource="_available" Options="_options"
+                ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" ValueChanged="AddAsync" />
+}
+@if (_error != null) { <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert> }
+<ClayGrid TEntity="ResourceKind" Items="_types" Options="_grid">
+    <ColumnDefs>
+        <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Наименование" />
+        <ClayColumnDef ColumnId="2" SqlName="Category" DisplayName="Категория типа ресурса" />
+        <ClayColumnDef ColumnId="3" SqlName="Direct" DisplayName="Удаление" />
+    </ColumnDefs>
+    <Columns>
+        <ClayColumn TEntity="ResourceKind" ColumnId="1" TextSelector="@(r => r.Name)" />
+        <ClayColumn TEntity="ResourceKind" ColumnId="2" TextSelector="@(r => r.Category)" />
+        <ClayColumn TEntity="ResourceKind" ColumnId="3">
+            <CellTemplate>
+                @if (Row.Editable && context.Item.Direct)
+                {
+                    <ClayButton Icon="@Icons.Material.Filled.Close" Text="Удалить тип" Disabled="_busy" OnClick="@(() => ChangeAsync(context.Item, false))" />
+                }
+            </CellTemplate>
+        </ClayColumn>
+    </Columns>
+</ClayGrid>
+
+@code {
+    /// <summary>Текущий сохранённый ресурс.</summary>
+    [Parameter, EditorRequired] public ResourceNode Row { get; set; } = null!;
+    private readonly ResourceChoices<ResourceKind> _available = new(x => x.Id, x => x.Name + " " + x.Category);
+    private readonly ClaySelectOptions _options = new() { Label = "Добавить тип ресурса", LabelPlacement = ClayLabelPlacement.Left };
+    private readonly ClayGridOptions _grid = new() { Id = "resource-types", AutoHeight = true, ShowToolbar = false, ShowPagination = false, ShowAddButton = false };
+    private ResourceKind[] _types = [];
+    private bool _busy;
+    private int _revision;
+    private string? _error;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        try { await ReadAsync(); }
+        catch (SqlException) { /* DbManager */ }
+    }
+
+    private async Task ReadAsync()
+    {
+        var rows = (await Details.TypesAsync(Row.Id)).ToArray();
+        var own = rows.Where(x => x.Direct).ToArray();
+        _types = [.. own, .. rows.Where(x => x.Inherited && !x.Direct && !own.Any(y => y.CategoryId == x.CategoryId))];
+        _available.Items = rows.Where(x => !x.Direct && !x.Inherited && own.All(y => y.CategoryId == x.CategoryId)).ToArray();
+        _revision++;
+    }
+
+    private Task AddAsync(int? id) => _available.Items.FirstOrDefault(x => x.Id == id) is { } type
+        ? ChangeAsync(type, true) : Task.CompletedTask;
+
+    private async Task ChangeAsync(ResourceKind type, bool add)
+    {
+        if (_busy || !Row.Editable) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (!add)
+            {
+                var confirm = await Dialogs.ShowExAsync<ConfirmDialog>("Удаление типа",
+                    new DialogParameters { [nameof(ConfirmDialog.Message)] = $"Удалить тип «{type.Name}» у ресурса?" },
+                    new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
+                if (await confirm.Result is not { Canceled: false }) return;
+            }
+            if (!await Details.ChangeTypeAsync(Row, type, add)) _error = "Связь уже изменилась или недостаточно прав.";
+            await ReadAsync();
+        }
+        catch (SqlException) { /* DbManager */ }
+        finally { _busy = false; }
+    }
+}

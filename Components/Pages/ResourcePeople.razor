@@ -1,0 +1,92 @@
+@using Clayzor.Lib.Entities.Inventory
+@using Microsoft.Data.SqlClient
+@inject ResourceDetails Details
+
+@if (_error != null) { <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert> }
+@if (_rows is { Length: 0 })
+{
+    <MudText Align="Align.Center">Данный ресурс не используется ни одним лицом</MudText>
+}
+else if (_rows != null)
+{
+    <ClayGrid TEntity="ResourceUsage" Items="_rows" Options="_grid">
+        <ColumnDefs>
+            <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Лицо" />
+            <ClayColumnDef ColumnId="2" SqlName="Scale" DisplayName="Точность" />
+        </ColumnDefs>
+        <Columns>
+            <ClayColumn TEntity="ResourceUsage" ColumnId="1" TextSelector="@(r => r.Name)" />
+            <ClayColumn TEntity="ResourceUsage" ColumnId="2">
+                <CellTemplate>
+                    <div class="d-flex align-center gap-2">
+                        @if (_selected == context.Item.Id)
+                        {
+                            <ClayTextBox @bind-Value="_text" Options="_precision" />
+                            <ClayButton Icon="@Icons.Material.Filled.Check" Text="Применить" Disabled="_busy" OnClick="@(() => ApplyAsync(context.Item))" />
+                            <ClayButton Icon="@Icons.Material.Filled.Close" Text="Отмена" Disabled="_busy" OnClick="@(() => _selected = null)" />
+                        }
+                        else
+                        {
+                            @context.Item.Scale
+                            @if (Row.Editable)
+                            {
+                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить точность" Disabled="_busy" OnClick="@(() => Edit(context.Item))" />
+                            }
+                        }
+                    </div>
+                </CellTemplate>
+            </ClayColumn>
+        </Columns>
+    </ClayGrid>
+}
+
+@code {
+    /// <summary>Ресурс, используемый лицами.</summary>
+    [Parameter, EditorRequired] public ResourceNode Row { get; set; } = null!;
+    /// <summary>Сотрудник, изменяющий точность.</summary>
+    [Parameter, EditorRequired] public Employee Employee { get; set; } = null!;
+    private readonly ClayGridOptions _grid = new() { Id = "resource-people", AutoHeight = true, PageSize = 10, ShowToolbar = false, ShowAddButton = false };
+    private readonly ClayTextBoxOptions _precision = new() { MaxLength = 2 };
+    private ResourceUsage[]? _rows;
+    private bool _busy;
+    private int? _selected;
+    private string? _text, _error;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        try { _rows = (await Details.PeopleAsync(Row.Id)).ToArray(); }
+        catch (SqlException) { /* DbManager */ }
+    }
+
+    private void Edit(ResourceUsage item)
+    {
+        _selected = item.Id;
+        _text = item.Scale?.ToString();
+        _error = null;
+    }
+
+    private async Task ApplyAsync(ResourceUsage item)
+    {
+        if (_busy || _selected != item.Id) return;
+        if (!int.TryParse(_text, out var scale) || scale is < 0 or > 8)
+        {
+            _error = "Укажите точность от 0 до 8.";
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (item.Scale != scale && !await Details.ChangeScaleAsync(Row, item, Employee.Id, scale))
+            {
+                _error = "Связь уже изменена или недостаточно прав.";
+                return;
+            }
+            _selected = null;
+            _rows = (await Details.PeopleAsync(Row.Id)).ToArray();
+        }
+        catch (SqlException) { /* DbManager */ }
+        finally { _busy = false; }
+    }
+}

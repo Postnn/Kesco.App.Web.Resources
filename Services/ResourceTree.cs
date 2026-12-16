@@ -28,6 +28,13 @@ public sealed class ResourceTree : IClayTreeDataSource, IClayTreeStateStore
     /// <summary>Сведения об узле из текущего набора загруженных уровней.</summary>
     public ResourceNode? Find(int id) => _loaded.GetValueOrDefault(id);
 
+    /// <summary>Обновляет данные карточки с сохранением границ и признаков поиска.</summary>
+    public ResourceNode? UpdateCard(ResourceNode card)
+    {
+        if (!_loaded.TryGetValue(card.Id, out var old)) return null;
+        return _loaded[card.Id] = old.WithCard(card);
+    }
+
     /// <summary>Цель перестановки внутри загруженной группы.</summary>
     public ResourceNode? FindSibling(int parent, long left) =>
         _loaded.Values.FirstOrDefault(x => x.Parent == parent && x.Left == left);

@@ -1,0 +1,95 @@
+@using System.Globalization
+
+<MudDialog>
+    <DialogContent>
+        <div class="resource-extra-unit d-flex flex-column gap-2">
+            @if (_error != null)
+            {
+                <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+            }
+            <ClaySelect TItem="ResourceOption" TValue="int?" DataSource="_choices" Options="_lookup"
+                        ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Caption)" @bind-Value="_unit" />
+            <div class="resource-extra-digits"><ClayTextBox @bind-Value="_scale" Options="_digits" /></div>
+            <ClayTextBox @bind-Value="_amount" Options="_quantity" />
+            <ClayTextBox @bind-Value="_equivalent" Options="_ratio" />
+            <ClayTextBox @bind-Value="_gross" Options="_weight" />
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (Initial != null)
+        {
+            <ClayToolbarButton Options="_delete" OnClick="Remove" />
+            <MudSpacer />
+        }
+        <ClayToolbarButton Options="_ok" OnClick="Accept" />
+        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Снимок редактируемой строки или null при добавлении.</summary>
+    [Parameter] public ResourceExtraUnit? Initial { get; set; }
+    /// <summary>Доступные единицы измерения.</summary>
+    [Parameter, EditorRequired] public ResourceOption[] Units { get; set; } = [];
+    /// <summary>Код основной единицы.</summary>
+    [Parameter] public int MainUnit { get; set; }
+    /// <summary>Явное решение пользователя о замене или удалении строки.</summary>
+    public sealed record Result(ResourceExtraUnit? Row);
+
+    private readonly ResourceChoices<ResourceOption> _choices = new(x => x.Id, x => x.Caption);
+    private readonly ClaySelectOptions _lookup = new() { Label = "Единица измерения", Required = true };
+    private readonly ClayTextBoxOptions _digits = new() { Label = "Точность", Required = true, MaxLength = 1 };
+    private readonly ClayTextBoxOptions _quantity = new() { Label = "Количество", Required = true };
+    private readonly ClayTextBoxOptions _ratio = new() { Label = "Эквивалент", Required = true };
+    private readonly ClayTextBoxOptions _weight = new() { Label = "Масса брутто" };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+    private string? _error, _scale, _equivalent, _gross, _amount;
+    private int? _unit;
+    private bool _finished;
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        _choices.Items = Units.Where(x => x.Id != MainUnit).ToArray();
+        _ratio.Label = $"Эквивалент в основных единицах ({Units.FirstOrDefault(x => x.Id == MainUnit)?.Name})";
+        _unit = Initial?.UnitId;
+        _scale = Initial?.Scale?.ToString();
+        _amount = Initial?.Amount.ToString(CultureInfo.CurrentCulture) ?? "1";
+        _equivalent = Initial?.Equivalent.ToString(CultureInfo.CurrentCulture);
+        _gross = Initial?.Gross?.ToString(CultureInfo.CurrentCulture);
+    }
+
+    private void Remove()
+    {
+        if (Initial != null) Finish(null);
+    }
+
+    private void Accept()
+    {
+        try
+        {
+            if (_choices.Items.FirstOrDefault(x => x.Id == _unit) is not { } unit)
+                throw new FormatException("Укажите дополнительную единицу измерения.");
+            if (!int.TryParse(_scale, out var scale) || scale is < 0 or > 8)
+                throw new FormatException("Укажите целую точность от 0 до 8.");
+            Finish(new ResourceExtraUnit
+            {
+                Id = Initial?.Id ?? 0, UnitId = unit.Id, Name = unit.Name, Scale = scale,
+                Amount = ResourceUnitChanges.ParseNumber(_amount ?? "", 4, "Количество"),
+                Equivalent = ResourceUnitChanges.ParseNumber(_equivalent ?? "", 4, "Эквивалент"),
+                Gross = string.IsNullOrWhiteSpace(_gross) ? null : ResourceUnitChanges.ParseNumber(_gross, 3, "Масса брутто")
+            });
+        }
+        catch (FormatException e) { _error = e.Message; }
+    }
+
+    private void Finish(ResourceExtraUnit? row)
+    {
+        if (_finished) return;
+        _finished = true;
+        Dialog.Close(DialogResult.Ok(new Result(row)));
+    }
+}

@@ -16,7 +16,8 @@
 @inject IDialogService Dialogs
 @inject Clayzor.Lib.Web.DBSelect.Persons.PersonSelectDataSource Persons
 @inject IJSRuntime JS
-@implements IDisposable
+@inject ClayFormWindowService Windows
+@implements IAsyncDisposable
 
 <ClaySearchPage Title="Справочник ресурсов">
     <ClayTreePanel TreeLabel="Ресурсы">
@@ -71,35 +72,42 @@
                         <span class="clay-tree-node-text" data-clay-tree-caption
                               @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true"
                               @ondblclick="@(() => ReturnAsync((int)node.RawId!))"><span class="resource-code">(@node.Id)</span> @node.Text</span>
+                        @if (!Picker && CurrentUser != null && node.RawId is int code && _tree.Find(code) is { } resource)
+                        {
+                            <ResourceNodeMenu @key="resource" Row="resource" Actor="CurrentUser.Id"
+                                              Execute="@(action => ExecuteAsync(resource, action))" />
+                        }
                     </NodeTemplate>
                 </ClayTreeView>
             }
         </Tree>
         <Details>
-            <div class="d-flex flex-column gap-2 pa-2">
+            <div class="resource-details d-flex flex-column gap-2">
                 @if (_message != null)
                 {
-                    <MudAlert Severity="Severity.Warning">@_message</MudAlert>
+                    <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _message = null)">@_message</MudAlert>
                 }
                 @if (_entry != null)
                 {
-                    @if (Dirty)
+                    @if (Dirty && !_hintClosed)
                     {
-                        <MudAlert Severity="Severity.Info">@(TextChanged ? "Поиск изменён. Нажмите Enter." : "Фильтр изменён. Обновите дерево.")</MudAlert>
+                        <MudAlert Severity="Severity.Info" ShowCloseIcon="true" CloseIconClicked="@(() => _hintClosed = true)">@(TextChanged ? "Поиск изменён. Нажмите Enter." : "Фильтр изменён. Обновите дерево.")</MudAlert>
                     }
-                    else if (_tree is { } tree)
+                    @if (!Dirty || (!Picker && _card?.Modified == true))
                     {
                         @if (_selected is { } row)
                         {
-                            <MudText Typo="Typo.h5" HtmlTag="h2" Class="clay-page-title mt-2 mb-3">@row.Name</MudText>
-                            <MudText>Код ресурса: @row.Id</MudText>
-                            @if (row.LatinName.Length > 0) { <MudText>[en] @row.LatinName</MudText> }
                             @if (!Picker && CurrentUser != null)
                             {
-                                <ResourcePermissions @key="row" ResourceId="row.Id" CurrentUser="CurrentUser" />
+                                <CascadingValue Name="EntityFormActions" Value="_noActions">
+                                    <ResourceCard @ref="_card" @key="row.Id" Row="row" Employee="CurrentUser" Embedded="true" Restricted="@(_entry.Scope.Roots.Count != 0)" Saved="ApplyCard" />
+                                </CascadingValue>
                             }
-                            @if (Picker)
+                            else
                             {
+                                <MudText Typo="Typo.h5" HtmlTag="h2" Class="clay-page-title mt-2 mb-3">@row.Name</MudText>
+                                <MudText>Код ресурса: @row.Id</MudText>
+                                @if (!string.IsNullOrEmpty(row.LatinName)) { <MudText>[en] @row.LatinName</MudText> }
                                 <ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать" Disabled="@(!Enabled)" OnClick="@(() => ReturnAsync(row.Id))" />
                             }
                         }
@@ -136,6 +144,7 @@
     private CancellationTokenSource? _pending;
     private bool Enabled => _entry != null && !_sending && !_disposed && CurrentUser is { Id: > 0 };
     private bool Picker => _entry?.Return is ResourceReturn.Clay or ResourceReturn.Mvc;
+    private bool _hintClosed;
     private int _inputRevision;
     private bool TextChanged => _applied != null && (_input?.Trim() ?? "") != _applied.Text.Trim();
     private bool Dirty => TextChanged || _applied != null && _persons != _applied.Persons;
@@ -145,6 +154,7 @@
     {
         var value = args.Value?.ToString();
         if (value == _input) return;
+        _hintClosed = false;
         _input = value;
         _inputRevision++;
     }
@@ -178,7 +188,7 @@
         _pending?.Cancel();
         _pending?.Dispose();
         _pending = new();
-        _selected = null;
+        if (Picker || _card?.Modified != true) _selected = null;
         _message = null;
         _busy = true;
         return _pending.Token;
@@ -319,7 +329,7 @@
             _applied = query;
             _where = predicate;
             _parameters = parameters;
-            _selected = result.Nodes.FirstOrDefault(x => x.Id == query.Restore);
+            if (_selected == null) _selected = result.Nodes.FirstOrDefault(x => x.Id == query.Restore);
             _tree.SetResult(result, query);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -386,6 +396,7 @@
         if (await dialog.Result is { Canceled: false, Data: FilterOrgs.Selection value } && version == _revision)
         {
             foreach (var item in value.Items) _names[item.Id] = item.Name;
+            _hintClosed = false;
             _persons = value.Filter;
             await RefreshAsync();
         }
@@ -397,10 +408,87 @@
     private bool IsSelectable(int id) => _tree?.Find(id) is { TextMatch: true } &&
         (_applied?.HasTreeFilter != true || _tree.Result.Matches.Contains(id));
 
-    private void SelectNode(ClayTreeNode node) =>
+    private static readonly RenderFragment _noActions = _ => { };
+    private ResourceCard? _card;
+    private readonly Dictionary<(int, ResourceAction), DotNetObjectReference<RefreshTarget>> _targets = [];
+
+    private async Task SelectNode(ClayTreeNode node)
+    {
+        if (_selected != null && _selected.Id.ToString() == node.Id && _card?.Modified == true) return;
+        if (_selected != null && _selected.Id.ToString() != node.Id && _card != null && !await _card.CanLeaveAsync())
+        {
+            if (_view?.FindById(_selected.Id.ToString()) is { } old) await _view.SelectNodeAsync(old);
+            return;
+        }
         _selected = Enabled && !_busy && !Dirty && node.RawId is int id && (!Picker || IsSelectable(id))
             ? _tree?.Find(id)
             : null;
+    }
+
+    private async Task ExecuteAsync(ResourceNode row, ResourceAction action)
+    {
+        if (Picker || !Enabled || _busy || Dirty || _tree?.Find(row.Id) != row) return;
+        if (action == ResourceAction.Delete)
+        {
+            if (row.Parent is not > 0 || (_card != null && !await _card.CanLeaveAsync())) return;
+            var dialog = await Dialogs.ShowExAsync<ResourceDelete>("Удаление ресурса",
+                new DialogParameters { [nameof(ResourceDelete.Row)] = row, [nameof(ResourceDelete.Actor)] = CurrentUser!.Id },
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, FullWidth = true, MaxWidth = MaxWidth.Small });
+            if (await dialog.Result is { Canceled: false, Data: true }) await RefreshAsync();
+            return;
+        }
+        var key = (row.Id, action);
+        if (!_targets.TryGetValue(key, out var target))
+        {
+            target = DotNetObjectReference.Create(new RefreshTarget(this, row.Id, action));
+            _targets.Add(key, target);
+            await JS.InvokeVoidAsync("clayFormWindow.registerRefresh", target.Value.Key, target);
+        }
+        var arg = action switch { ResourceAction.Child => "parentId", ResourceAction.Copy => "copyID", _ => "id" };
+        var route = $"Resource.aspx?{arg}={row.Id}";
+        if (_entry!.Scope.Roots.Count > 0)
+            route += "&resourceRoot=" + string.Join(",", _entry.Scope.Roots.Select(root => root.Id));
+        if (!await Windows.OpenAsync(Navigation.ToAbsoluteUri(route).AbsoluteUri,
+            $"resource-{target.Value.Key}", refreshRegistrationId: target.Value.Key))
+            _message = "Браузер заблокировал окно ресурса.";
+    }
+
+    private async Task ApplyCard(ResourceNode card)
+    {
+        if (_tree?.Find(card.Id) is { } before && before.Parent != card.Parent)
+        {
+            await RefreshAsync();
+            return;
+        }
+        var updated = _tree?.UpdateCard(card) ?? card;
+        if (_view?.FindById(card.Id.ToString()) is { } node) node.Text = updated.Name;
+        if (_selected?.Id == updated.Id) _selected = updated;
+    }
+
+    /// <summary>Получатель адресного уведомления от конкретного окна карточки.</summary>
+    public sealed class RefreshTarget(Home owner, int id, ResourceAction action)
+    {
+        /// <summary>Адрес отдельного окна в текущем дереве.</summary>
+        public string Key { get; } = Guid.NewGuid().ToString("N");
+
+        /// <summary>Перечитывает именно тот ресурс, для которого открывалось окно.</summary>
+        [JSInvokable]
+        public Task RefreshFromChildAsync() => owner.InvokeAsync(async () =>
+        {
+            if (owner._disposed) return;
+            var tree = owner._tree;
+            if (action != ResourceAction.Open) await owner.RefreshAsync();
+            else
+            {
+                var current = await ResourceNode.ReadCardAsync(owner.ResourcesDb, id);
+                if (owner._disposed || tree != owner._tree) return;
+                if (current == null || (current.ChangedAt != null && current.ChangedAt == tree?.Find(id)?.ChangedAt))
+                    await owner.RefreshAsync();
+                else await owner.ApplyCard(current);
+            }
+            owner.StateHasChanged();
+        });
+    }
 
     private async Task ReturnAsync(int id)
     {
@@ -442,9 +530,15 @@
     }
 
     /// <inheritdoc />
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        foreach (var target in _targets.Values)
+        {
+            try { await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh", target.Value.Key); }
+            catch (JSDisconnectedException) { }
+            target.Dispose();
+        }
         _revision++;
         _pending?.Cancel();
         _pending?.Dispose();
