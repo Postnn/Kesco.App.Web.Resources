@@ -30,7 +30,7 @@
                     <span class="clay-tree-panel-title">Ресурсы</span>
                     <div class="d-flex align-center clay-tree-external-toolbar">
                         <div class="resources-search flex-grow-1" @onkeydown="SearchKeyAsync">
-                            <ClayText @bind-Value="_input" Options="_searchOptions" />
+                            <ClayText Value="_input" ValueChanged="ChangeText" Options="_searchOptions" />
                         </div>
                         <MudBadge Content="@(_view?.ActiveFilterCount ?? 0)" Visible="@(_view?.ActiveFilterCount > 0)" Color="Color.Primary" Overlap="true">
                             <ClayButton Icon="@Icons.Material.Filled.FilterList" Text="@(_view?.FilterTooltip ?? "Фильтр")"
@@ -98,7 +98,7 @@
                     </div>
                     @if (Dirty)
                     {
-                        <MudAlert Severity="Severity.Info">Фильтр изменён. Обновите дерево.</MudAlert>
+                        <MudAlert Severity="Severity.Info">@(TextChanged ? "Поиск изменён. Нажмите Enter." : "Фильтр изменён. Обновите дерево.")</MudAlert>
                     }
                     else if (_tree is { } tree)
                     {
@@ -149,7 +149,16 @@
     private CancellationTokenSource? _pending;
     private bool Enabled => _entry != null && !_sending && !_disposed && CurrentUser is { Id: > 0 };
     private bool Picker => _entry?.Return is ResourceReturn.Clay or ResourceReturn.Mvc;
-    private bool Dirty => _applied != null && _persons != _applied.Persons;
+    private int _inputRevision;
+    private bool TextChanged => _applied != null && (_input?.Trim() ?? "") != _applied.Text.Trim();
+    private bool Dirty => TextChanged || _applied != null && _persons != _applied.Persons;
+
+    private void ChangeText(string? value)
+    {
+        if (value == _input) return;
+        _input = value;
+        _inputRevision++;
+    }
 
     /// <inheritdoc />
     protected override Task OnParametersSetAsync() => LoadAsync();
@@ -377,6 +386,7 @@
         if (!Picker || !Enabled || _busy || Dirty || !IsSelectable(id)) return;
         var version = _revision;
         var token = _pending!.Token;
+        var inputRevision = _inputRevision;
         _sending = true;
         var sent = false;
         try
@@ -384,17 +394,16 @@
             var item = _applied!.HasTreeFilter
                 ? (await ReadAsync(_applied, _where, _parameters, token)).Nodes.FirstOrDefault(x => x.Id == id && x.TextMatch)
                 : await ResourceSearch.ChoiceAsync(ResourcesDb, _applied, id, token);
-            if (version != _revision || Dirty) return;
+            if (version != _revision || inputRevision != _inputRevision || Dirty) return;
             if (item == null || CurrentUser == null)
             {
                 _message = "Ресурс или права изменились. Обновите результаты.";
                 _tree!.SetResult(new([], new HashSet<int>(), 0), _applied!);
                 return;
             }
-            if (version != _revision || Dirty) return;
             sent = _entry!.Return == ResourceReturn.Clay
                 ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, _entry.RequestId, id)
-                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, new[] { new { value = id, label = item.Name } }, false);
+                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, new[] { new { value = id.ToString(System.Globalization.CultureInfo.InvariantCulture), label = "" } }, false);
             if (!sent) _message = "Не удалось передать ресурс в исходное окно.";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
