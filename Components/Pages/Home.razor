@@ -14,6 +14,7 @@
 @inject ClayTreeMemoryStateStore TreeStore
 @inject AuthenticationStateProvider Auth
 @inject IDialogService Dialogs
+@inject Clayzor.Lib.Web.DBSelect.Persons.PersonSelectDataSource Persons
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -38,6 +39,7 @@
                         {
                             <ClayButton Icon="@Icons.Material.Filled.Close" Text="Удалить фильтр" OnClick="@(() => _view!.ClearFilterAsync())" />
                         }
+                        <ClayTreeCommands Commands="_options.AdditionalCommands" />
                         <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить дерево" OnClick="RefreshAsync" />
                     </div>
                 </div>
@@ -81,19 +83,6 @@
                 }
                 @if (_entry != null)
                 {
-                    <div class="d-flex align-center flex-wrap gap-2">
-                        <ClayButton Icon="@Icons.Material.Filled.Business" Text="Организации" OnClick="FilterAsync" Disabled="@(!Enabled || _entry.Organisations != null)" />
-                        @if (_persons.Ids.Count > 0)
-                        {
-                            <ClayCheckbox State="_persons.Enabled" Disabled="@(!Enabled || _entry.Organisations != null)"
-                                StateChanged="@(x => _persons = _persons with { Enabled = x == true })"
-                                Label="@($"Учитывать организации ({_persons.Ids.Count})")" />
-                        }
-                        else if (_persons.Enabled)
-                        {
-                            <span>Только неиспользуемые ресурсы</span>
-                        }
-                    </div>
                     @if (Dirty)
                     {
                         <MudAlert Severity="Severity.Info">@(TextChanged ? "Поиск изменён. Нажмите Enter." : "Фильтр изменён. Обновите дерево.")</MudAlert>
@@ -219,6 +208,18 @@
             var prefs = await ResourceSearch.SettingsAsync(UsersDb, entry.Clid, ct);
             if (generation != _revision) return;
             var query = entry.Initial(prefs);
+            _names.Clear();
+            if (query.Persons.Ids.Count > 0)
+            {
+                try
+                {
+                    var items = await Persons.GetByIdsAsync(query.Persons.Ids, ct);
+                    if (generation != _revision) return;
+                    foreach (var item in items) _names[item.Id] = item.Name;
+                }
+                catch (SqlException) { /* DbManager уже показал ошибку. В подсказке останутся коды. */ }
+                if (generation != _revision) return;
+            }
             _entry = entry;
             _applied = query;
             _persons = query.Persons;
@@ -233,6 +234,19 @@
                 TreeId = $"resources-{CurrentUser.Id}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
                 SelectSql = SQLQueries.SELECT_ResourceTree, HierarchyMode = ClayTreeHierarchyMode.NestedSet,
                 RootId = _persons,
+                AdditionalCommands =
+                [
+                    new ClayTreeCommand
+                    {
+                        Icon = Icons.Material.Filled.Business,
+                        Text = "Фильтр по организациям",
+                        Tooltip = OrganisationTooltip,
+                        OnClick = EventCallback.Factory.Create(this, FilterAsync),
+                        IsDisabled = () => !Enabled || _busy || _entry?.Organisations != null,
+                        Badge = () => _applied?.Persons is { Enabled: true } filter
+                            ? (filter.Ids.Count > 0 ? filter.Ids.Count.ToString() : "✓") : null
+                    }
+                ],
                 Schema = new() { ParentColumn = "Parent", IdColumn = "Id", TextColumn = "QuickText", LeftColumn = "L", RightColumn = "R" },
                 OrderBy = "L", ShowLines = true, PersistExpandedState = true,
                 AccessibleLabel = "Ресурсы", ShowFilterToolbar = false, MaxFilterRecords = 100,
@@ -351,15 +365,28 @@
         return false;
     }
 
+    private readonly Dictionary<int, string> _names = [];
+
+    private string? OrganisationTooltip()
+    {
+        if (_applied?.Persons is not { Enabled: true } filter) return null;
+        if (filter.Ids.Count == 0) return "Только неиспользуемые ресурсы";
+        var names = filter.Ids.Select(id => _names.TryGetValue(id, out var name) && !string.IsNullOrWhiteSpace(name)
+            ? $"«{name}»" : $"№ {id}");
+        return "Ресурсы организаций: " + string.Join(filter.All ? " И " : " ИЛИ ", names);
+    }
+
     private async Task FilterAsync()
     {
-        if (!Enabled || _entry!.Organisations != null) return;
+        if (!Enabled || _busy || _entry!.Organisations != null) return;
         var version = _revision;
-        var dialog = await Dialogs.ShowAsync<FilterOrgs>("Организации",
-            new DialogParameters { [nameof(FilterOrgs.Initial)] = _persons });
-        if (await dialog.Result is { Canceled: false, Data: ResourcePersons value } && version == _revision)
+        var dialog = await Dialogs.ShowExAsync<FilterOrgs>("Организации",
+            new DialogParameters { [nameof(FilterOrgs.Initial)] = _persons },
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, FullWidth = true, MaxWidth = MaxWidth.Small });
+        if (await dialog.Result is { Canceled: false, Data: FilterOrgs.Selection value } && version == _revision)
         {
-            _persons = value;
+            foreach (var item in value.Items) _names[item.Id] = item.Name;
+            _persons = value.Filter;
             await RefreshAsync();
         }
     }
@@ -371,7 +398,9 @@
         (_applied?.HasTreeFilter != true || _tree.Result.Matches.Contains(id));
 
     private void SelectNode(ClayTreeNode node) =>
-        _selected = CanChoose(node) ? _tree!.Find((int)node.RawId!) : null;
+        _selected = Enabled && !_busy && !Dirty && node.RawId is int id && (!Picker || IsSelectable(id))
+            ? _tree?.Find(id)
+            : null;
 
     private async Task ReturnAsync(int id)
     {
