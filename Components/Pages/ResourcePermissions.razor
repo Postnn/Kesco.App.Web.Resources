@@ -1,0 +1,72 @@
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@inject DbManager ResourcesDb
+@implements IDisposable
+
+<ClayToolbarButton Options="_button" OnClick="ReadAsync" Disabled="@_busy" />
+@if (_missing)
+{
+    <MudAlert Severity="Severity.Warning">Ресурс больше недоступен. Обновите дерево.</MudAlert>
+}
+@if (_access is not null)
+{
+    <ClayGrid TEntity="ResourceGrant" Items="_access.Grants" Options="_options">
+        <ColumnDefs>
+            <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Сотрудник" />
+            <ClayColumnDef ColumnId="2" SqlName="Admin" DisplayName="Может давать права" />
+            <ClayColumnDef ColumnId="3" SqlName="Inherited" DisplayName="Наследуется" />
+        </ColumnDefs>
+        <Columns>
+            <ClayColumn TEntity="ResourceGrant" ColumnId="1" TextSelector="@(row => row.Name)" />
+            <ClayColumn TEntity="ResourceGrant" ColumnId="2">
+                <CellTemplate><ClayCheckbox ReadOnly="true" State="context.Item.Admin" /></CellTemplate>
+            </ClayColumn>
+            <ClayColumn TEntity="ResourceGrant" ColumnId="3">
+                <CellTemplate><ClayCheckbox ReadOnly="true" State="context.Item.Inherited" /></CellTemplate>
+            </ClayColumn>
+        </Columns>
+    </ClayGrid>
+}
+
+@code {
+    [Inject(Key = "DS_person")] private DbManager PersonsDb { get; set; } = null!;
+    /// <summary>Ресурс из текущей выдачи дерева.</summary>
+    [Parameter, EditorRequired] public int ResourceId { get; set; }
+    /// <summary>Текущий сотрудник формы поиска.</summary>
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ClayToolbarButtonOptions _button = new() { Text = "Права доступа", Icon = Icons.Material.Filled.AdminPanelSettings };
+    private readonly ClayGridOptions _options = new()
+    {
+        Id = "resource-rights", ShowToolbar = false, ShowPagination = false, AllowSorting = false,
+        ShowAddButton = false, AutoHeight = true, EmptyText = "Нет назначенных прав"
+    };
+    private ResourceAccess? _access;
+    private bool _missing, _busy;
+
+    private async Task ReadAsync()
+    {
+        if (_busy || _lifetime.IsCancellationRequested) return;
+        _access = null;
+        _missing = false;
+        _busy = true;
+        var token = _lifetime.Token;
+        try
+        {
+            var access = await ResourceAccess.ReadAsync(ResourcesDb, PersonsDb, CurrentUser, ResourceId, token);
+            if (token.IsCancellationRequested) return;
+            _access = access;
+            _missing = access == null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Microsoft.Data.SqlClient.SqlException) { /* Контекст сохранён DbManager для ClayErrorBar. */ }
+        finally { _busy = false; }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

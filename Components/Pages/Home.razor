@@ -2,6 +2,7 @@
 @page "/Search"
 @page "/Search.aspx"
 @using Clayzor.Lib.Entities.Tree
+@using Clayzor.Lib.Entities.Inventory
 @using Dapper
 @using Clayzor.Lib.Web.Controls.Components.Tree.State
 @using Clayzor.Lib.Web.Controls.Services
@@ -106,6 +107,10 @@
                             <MudText Typo="Typo.h5" HtmlTag="h2" Class="clay-page-title mt-2 mb-3">@row.Name</MudText>
                             <MudText>Код ресурса: @row.Id</MudText>
                             @if (row.LatinName.Length > 0) { <MudText>[en] @row.LatinName</MudText> }
+                            @if (!Picker && CurrentUser != null)
+                            {
+                                <ResourcePermissions @key="row" ResourceId="row.Id" CurrentUser="CurrentUser" />
+                            }
                             @if (Picker)
                             {
                                 <ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Выбрать" Disabled="@(!Enabled)" OnClick="@(() => ReturnAsync(row.Id))" />
@@ -139,20 +144,15 @@
     private ResourceNode? _selected;
     private string? _message;
     private bool _busy, _sending, _disposed, _firstQuery;
-    private int _revision, _actor;
+    private int _revision;
+    private Employee? CurrentUser { get; set; }
     private CancellationTokenSource? _pending;
-    private bool Enabled => _entry != null && !_sending && !_disposed && _actor > 0;
+    private bool Enabled => _entry != null && !_sending && !_disposed && CurrentUser is { Id: > 0 };
     private bool Picker => _entry?.Return is ResourceReturn.Clay or ResourceReturn.Mvc;
     private bool Dirty => _applied != null && _persons != _applied.Persons;
 
     /// <inheritdoc />
     protected override Task OnParametersSetAsync() => LoadAsync();
-
-    private async Task<int> ActorAsync(CancellationToken ct)
-    {
-        var name = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-        return (await Clayzor.Lib.Entities.Inventory.Employee.GetCurrentAsync(UsersDb, name, ct))?.Id ?? 0;
-    }
 
     /// <inheritdoc />
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -207,7 +207,6 @@
         var ct = Begin();
         var generation = _revision;
         _tree = null;
-        _actor = 0;
         _entry = null;
         _applied = null;
         _sending = false;
@@ -216,14 +215,18 @@
             var entry = ResourceEntry.Parse(new Uri(Navigation.Uri), Config);
             if (entry.Return is ResourceReturn.Accounting or ResourceReturn.Legacy)
                 throw new FormatException("Для этого режима используйте прежнюю форму выбора ресурсов.");
-            var actor = await ActorAsync(ct);
-            if (generation != _revision) return;
-            if (actor == 0) throw new FormatException("Не удалось подтвердить текущего сотрудника.");
+            if (CurrentUser == null)
+            {
+                var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+                var employee = await Employee.GetCurrentWithRolesAsync(UsersDb, login, ct);
+                if (generation != _revision) return;
+                if (employee is not { Id: > 0 }) throw new FormatException("Не удалось подтвердить текущего сотрудника.");
+                CurrentUser = employee;
+            }
             var prefs = await ResourceSearch.SettingsAsync(UsersDb, entry.Clid, ct);
             if (generation != _revision) return;
             var query = entry.Initial(prefs);
             _entry = entry;
-            _actor = actor;
             _applied = query;
             _persons = query.Persons;
             _firstQuery = true;
@@ -232,7 +235,7 @@
             _focusPending = true;
             _options = new ClayTreeOptions
             {
-                TreeId = $"resources-{actor}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
+                TreeId = $"resources-{CurrentUser.Id}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
                 SelectSql = SQLQueries.SELECT_ResourceTree, HierarchyMode = ClayTreeHierarchyMode.NestedSet,
                 RootId = _persons,
                 Schema = new() { ParentColumn = "Parent", IdColumn = "Id", TextColumn = "QuickText", LeftColumn = "L", RightColumn = "R" },
@@ -264,7 +267,7 @@
 
     private Task<ResourceResult> ReadAsync(ResourceQuery query, string? where, DynamicParameters parameters,
         CancellationToken token, int limit = 100) =>
-        ResourceSearch.ReadAsync(ResourcesDb, query, token, args =>
+        ResourceSearch.ReadAsync(ResourcesDb, UsersDb, query, token, args =>
         {
             args.AddDynamicParams(parameters);
             return where;
@@ -290,9 +293,6 @@
         _tree.SetResult(new([], new HashSet<int>(), 0), query);
         try
         {
-            if (!initial && await ActorAsync(ct) != _actor)
-                throw new FormatException("Не удалось подтвердить текущего сотрудника.");
-            if (version != _revision) return;
             ResourceResult result;
             if (where == null && query.Restore == null)
             {
@@ -336,9 +336,8 @@
             var ct = _pending!.Token;
             try
             {
-                var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
-                if (await ActorAsync(ct) != _actor || version != _revision || _disposed || Dirty) return false;
-                var error = await ResourceSearch.MoveAsync(ResourcesDb, _actor, login, source, target, reorder, ct);
+                if (CurrentUser == null) return false;
+                var error = await ResourceSearch.MoveAsync(ResourcesDb, CurrentUser.Id, source, target, reorder, ct);
                 if (version != _revision) return false;
                 _message = error;
                 if (error == null) _selected = null;
@@ -386,7 +385,7 @@
                 ? (await ReadAsync(_applied, _where, _parameters, token)).Nodes.FirstOrDefault(x => x.Id == id && x.TextMatch)
                 : await ResourceSearch.ChoiceAsync(ResourcesDb, _applied, id, token);
             if (version != _revision || Dirty) return;
-            if (item == null || await ActorAsync(token) != _actor)
+            if (item == null || CurrentUser == null)
             {
                 _message = "Ресурс или права изменились. Обновите результаты.";
                 _tree!.SetResult(new([], new HashSet<int>(), 0), _applied!);

@@ -61,7 +61,16 @@
     {
         _all = Initial.All;
         _unused = Initial.Enabled && Initial.Ids.Count == 0;
-        foreach (var id in Initial.Ids) await AddAsync(id);
+        _busy = true;
+        try
+        {
+            var rows = await Persons.GetByIdsAsync(Initial.Ids);
+            if (rows.Count != Initial.Ids.Distinct().Count())
+                _error = "Часть организаций недоступна. Исходный фильтр сохранён.";
+            else _items.AddRange(rows);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException) { _error = "Фильтр не применён."; }
+        finally { _busy = false; }
     }
 
     private string? PersonLink(int id) =>
@@ -70,13 +79,17 @@
 
     private async Task AddAsync(int? id)
     {
-        if (_busy || id == null || _items.Any(x => x.Id == id)) return;
+        if (_busy || _error != null || id == null || _items.Any(x => x.Id == id)) return;
         _busy = true;
         _selected = id;
         try
         {
             var item = await Persons.GetByIdAsync(id);
-            if (item != null) _items.Add(item);
+            if (item != null)
+            {
+                _items.Add(item);
+                _unused = false;
+            }
             else _error = "Организация недоступна. Закройте окно и повторите выбор.";
         }
         catch (Microsoft.Data.SqlClient.SqlException) { _error = "Фильтр не применён."; }
