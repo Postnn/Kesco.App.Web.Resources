@@ -1,0 +1,61 @@
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Web.DBSelect.Equipment
+@using Microsoft.Data.SqlClient
+@inject DbManager Db
+@inject ResourceSelectDataSource Source
+
+<MudDialog>
+    <DialogContent>
+        <MudText>Удалить ресурс «@Row.Name» (код @Row.Id)?</MudText>
+        <MudRadioGroup T="string" @bind-Value="_mode">
+            <MudRadio T="string" Value="@("delete")">Удалить без замены</MudRadio>
+            <MudRadio T="string" Value="@("replace")">Заменить во всех ссылках и удалить</MudRadio>
+        </MudRadioGroup>
+        @if (_mode == "replace")
+        {
+            <ClaySelect TItem="ResourceLookup" TValue="int?" DataSource="Source" Options="_options"
+                        ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)" @bind-Value="_replacement" />
+        }
+        @if (_failed && !_warningClosed)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warningClosed = true)">Удаление не подтверждено. Обновите дерево и проверьте состояние ресурса.</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_delete" Disabled="@(!Ready)" OnClick="DeleteAsync" />
+        <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="@(() => Dialog.Cancel())" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private bool _warningClosed;
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Удаляемая запись.</summary>
+    [Parameter, EditorRequired] public ResourceNode Row { get; set; } = null!;
+    /// <summary>Код текущего сотрудника.</summary>
+    [Parameter] public int Actor { get; set; }
+    private readonly ClaySelectOptions _options = new() { Label = "Заменить ресурсом", Required = true };
+    private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+    private string _mode = "";
+    private int? _replacement;
+    private bool _busy, _failed;
+    private bool Ready => !_busy && !_failed && (_mode == "delete" || (_mode == "replace" && _replacement > 0 && _replacement != Row.Id));
+
+    private async Task DeleteAsync()
+    {
+        if (!Ready) return;
+        _busy = true;
+        try
+        {
+            if (await Row.DeleteCardAsync(Db, Persons, Users, Actor, _mode == "delete" ? -1 : _replacement!.Value))
+                Dialog.Close(DialogResult.Ok(true));
+            else _failed = true;
+        }
+        catch (SqlException) { _failed = true; }
+        finally { _busy = false; }
+    }
+}

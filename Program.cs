@@ -35,6 +35,11 @@ builder.Services.AddKeyedScoped<DbManager>("DS_user", (scope, _) => NamedDatabas
 builder.Services.AddKeyedScoped<DbManager>("DS_person", (scope, _) => NamedDatabase(scope, "DS_person"));
 builder.Services.AddTransient(scope => new Clayzor.Lib.Web.DBSelect.Persons.PersonSelectDataSource(
     NamedDatabase(scope, "DS_person")));
+builder.Services.AddTransient(scope => new Clayzor.Lib.Web.DBSelect.Equipment.ResourceSelectDataSource(
+    NamedDatabase(scope, "DS_resource")));
+builder.Services.AddScoped<Clayzor.Lib.Entities.Resources.ResourceDetails>();
+builder.Services.AddScoped(scope => new Clayzor.Lib.Web.DBSelect.Employees.EmployeeSelectDataSource(
+    scope.GetRequiredKeyedService<DbManager>("DS_user")));
 builder.Services.AddClayEntityPresence();
 builder.Services.AddScoped<ClayDbReconnectService>();
 builder.Services.AddScoped<ClayFormWindowService>();
