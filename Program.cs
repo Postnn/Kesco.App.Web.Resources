@@ -32,6 +32,7 @@ DbManager NamedDatabase(IServiceProvider scope, string name) =>
     new(builder.Configuration.RequireConnection(name), scope.GetRequiredService<ISqlErrorHandler>(),
         impersonationIdentityResolver: () => ClaySqlWindowsIdentity.ResolveAsync(scope));
 builder.Services.AddKeyedScoped<DbManager>("DS_user", (scope, _) => NamedDatabase(scope, "DS_user"));
+builder.Services.AddKeyedScoped<DbManager>("DS_person", (scope, _) => NamedDatabase(scope, "DS_person"));
 builder.Services.AddTransient(scope => new Clayzor.Lib.Web.DBSelect.Persons.PersonSelectDataSource(
     NamedDatabase(scope, "DS_person")));
 builder.Services.AddClayEntityPresence();

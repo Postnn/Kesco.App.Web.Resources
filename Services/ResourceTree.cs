@@ -95,6 +95,10 @@ public sealed class ResourceTree : IClayTreeDataSource, IClayTreeStateStore
             return new(roots.Select(x => Map(x, null)).ToArray());
         }
         var parent = ResourceScope.Code(request.Parent.Id);
+        // Путь уже пришёл из запроса resID. На предках не подгружаем соседние ветви.
+        // У самого выбранного узла и ниже действует обычная ленивая загрузка.
+        if (_query.Restore != null && Result.Nodes.Any(x => x.Id == parent && !x.TextMatch))
+            return new(Result.Nodes.Where(x => x.Parent == parent).Select(x => Map(x, request.Parent)).ToArray());
         var generation = _generation;
         ResourceNode[] rows;
         try
