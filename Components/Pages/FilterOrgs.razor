@@ -1,0 +1,98 @@
+@using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.Web.DBSelect.Persons
+@inject PersonSelectDataSource Persons
+@inject IConfiguration Config
+
+<MudDialog>
+    <DialogContent>
+        <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="Persons" Options="_options"
+                    ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)"
+                    Value="_selected" ValueChanged="AddAsync" />
+        @if (_items.Count == 0)
+        {
+            <ClayCheckbox State="_unused" StateChanged="@(x => _unused = x == true)" Label="Только неиспользуемые ресурсы" />
+        }
+        else
+        {
+            @if (_items.Count > 1)
+            {
+                <ClayCheckbox State="_all" StateChanged="@(x => _all = x == true)" Label="Связаны со всеми организациями (И)" />
+            }
+            @foreach (var item in _items)
+            {
+                <div @key="item.Id" class="d-flex align-center" tabindex="0" @onkeydown="@(e => DeleteKey(e, item))">
+                    <ClayButton Icon="@Icons.Material.Filled.Close" Text="Удалить из списка" OnClick="@(() => Remove(item))" />
+                    @if (PersonLink(item.Id) is string url)
+                    {
+                        <a href="@url" target="_blank" rel="noopener">@item.Name</a>
+                    }
+                    else
+                    {
+                        @item.Name
+                    }
+                </div>
+            }
+        }
+        @if (_error != null)
+        {
+            <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_ok" Disabled="@(_busy || _error != null)" OnClick="Accept" />
+        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Исходный фильтр остаётся неизменным при отмене.</summary>
+    [Parameter, EditorRequired] public ResourcePersons Initial { get; set; } = null!;
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+    private readonly ClaySelectOptions _options = new() { Label = "Организация", AutoSelectSingle = true };
+    private readonly List<PersonLookup> _items = [];
+    private int? _selected;
+    private bool _all, _unused, _busy;
+    private string? _error;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        _all = Initial.All;
+        _unused = Initial.Enabled && Initial.Ids.Count == 0;
+        foreach (var id in Initial.Ids) await AddAsync(id);
+    }
+
+    private string? PersonLink(int id) =>
+        Uri.TryCreate(Config["URI_person_form"], UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
+            ? Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(url.AbsoluteUri, "id", id.ToString()) : null;
+
+    private async Task AddAsync(int? id)
+    {
+        if (_busy || id == null || _items.Any(x => x.Id == id)) return;
+        _busy = true;
+        _selected = id;
+        try
+        {
+            var item = await Persons.GetByIdAsync(id);
+            if (item != null) _items.Add(item);
+            else _error = "Организация недоступна. Закройте окно и повторите выбор.";
+        }
+        catch (Microsoft.Data.SqlClient.SqlException) { _error = "Фильтр не применён."; }
+        finally { _selected = null; _busy = false; }
+    }
+
+    private void Remove(PersonLookup item) => _items.Remove(item);
+
+    private void DeleteKey(KeyboardEventArgs e, PersonLookup item)
+    {
+        if (e.Key == "Delete") Remove(item);
+    }
+
+    private void Accept()
+    {
+        if (!_busy && _error == null)
+            Dialog.Close(DialogResult.Ok(new ResourcePersons(_items.Count > 0 || _unused, _all, _items.Select(x => x.Id).ToArray())));
+    }
+}

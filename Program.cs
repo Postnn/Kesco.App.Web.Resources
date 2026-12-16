@@ -28,11 +28,18 @@ builder.Services.AddScoped<ClayErrorService>();
 builder.Services.AddScoped<ISqlErrorHandler>(sp => sp.GetRequiredService<ClayErrorService>());
 builder.Services.AddScoped<DbManager>(sp => new DbManager(claySettings.ConnectionString,
     sp.GetRequiredService<ISqlErrorHandler>(), impersonationIdentityResolver: () => ClaySqlWindowsIdentity.ResolveAsync(sp)));
+DbManager NamedDatabase(IServiceProvider scope, string name) =>
+    new(builder.Configuration.RequireConnection(name), scope.GetRequiredService<ISqlErrorHandler>(),
+        impersonationIdentityResolver: () => ClaySqlWindowsIdentity.ResolveAsync(scope));
+builder.Services.AddKeyedScoped<DbManager>("DS_user", (scope, _) => NamedDatabase(scope, "DS_user"));
+builder.Services.AddTransient(scope => new Clayzor.Lib.Web.DBSelect.Persons.PersonSelectDataSource(
+    NamedDatabase(scope, "DS_person")));
 builder.Services.AddClayEntityPresence();
 builder.Services.AddScoped<ClayDbReconnectService>();
 builder.Services.AddScoped<ClayFormWindowService>();
 builder.Services.AddSingleton<ClayDialogRegistry>();
 builder.Services.AddClayTree(builder.Configuration);
+builder.Services.AddScoped<Clayzor.Lib.Web.Controls.Components.Tree.State.ClayTreeMemoryStateStore>();
 var draftSettings = builder.Configuration.BindClayDraftSettings();
 builder.Services.AddSingleton(draftSettings);
 builder.Services.AddScoped<ClayDraftService>();
