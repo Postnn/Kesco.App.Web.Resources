@@ -28,17 +28,15 @@
             {
                 <div class="clay-search-toolbar territorial-search-tree-actions">
                     <span class="clay-tree-panel-title">Ресурсы</span>
-                    <div class="d-flex align-center clay-tree-external-toolbar">
-                        <div class="resources-search flex-grow-1" @onkeydown="SearchKeyAsync">
-                            <ClayText Value="_input" ValueChanged="ChangeText" Options="_searchOptions" />
-                        </div>
+                    <div class="d-flex align-center clay-tree-external-toolbar resources-search" @oninput="TrackSearchInput">
+                        <ClayTreeQuickSearch Tree="_view" />
                         <MudBadge Content="@(_view?.ActiveFilterCount ?? 0)" Visible="@(_view?.ActiveFilterCount > 0)" Color="Color.Primary" Overlap="true">
                             <ClayButton Icon="@Icons.Material.Filled.FilterList" Text="@(_view?.FilterTooltip ?? "Фильтр")"
                                         OnClick="@(() => _view!.OpenFilterDialogAsync())" />
                         </MudBadge>
-                        @if (_view?.HasActiveFilter == true || !string.IsNullOrEmpty(_input) || !string.IsNullOrEmpty(_view?.QuickSearchText))
+                        @if (_view?.HasActiveFilter == true)
                         {
-                            <ClayButton Icon="@Icons.Material.Filled.Close" Text="Очистить фильтр и поиск" OnClick="ClearAsync" />
+                            <ClayButton Icon="@Icons.Material.Filled.Close" Text="Удалить фильтр" OnClick="@(() => _view!.ClearFilterAsync())" />
                         }
                         <ClayButton Icon="@Icons.Material.Filled.Refresh" Text="Обновить дерево" OnClick="RefreshAsync" />
                     </div>
@@ -129,10 +127,10 @@
 
 @code {
     [Inject(Key = "DS_user")] private DbManager UsersDb { get; set; } = null!;
-    private readonly ClayTextOptions _searchOptions = new() { Placeholder = "Быстрый поиск", MaxLength = 500, Immediate = true };
     private string? _input;
     private bool _focusPending;
-    private bool _urlFilter;
+    private string? _initialSearch;
+    private bool _initialLevelReady;
     private string? _where;
     private DynamicParameters _parameters = new();
     private ResourceEntry? _entry;
@@ -153,8 +151,10 @@
     private bool TextChanged => _applied != null && (_input?.Trim() ?? "") != _applied.Text.Trim();
     private bool Dirty => TextChanged || _applied != null && _persons != _applied.Persons;
 
-    private void ChangeText(string? value)
+    // Только защита от выбора устаревшего результата. Ввод, Enter и очистка принадлежат ClayTreeQuickSearch.
+    private void TrackSearchInput(ChangeEventArgs args)
     {
+        var value = args.Value?.ToString();
         if (value == _input) return;
         _input = value;
         _inputRevision++;
@@ -166,31 +166,15 @@
     /// <inheritdoc />
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!_focusPending || _view == null) return;
+        if (!_focusPending || _view == null || !_initialLevelReady) return;
         _focusPending = false;
-        await JS.InvokeAsync<bool>("clayGridInline.focusFirst", ".resources-search input");
-    }
-
-    private async Task SearchKeyAsync(KeyboardEventArgs e)
-    {
-        if (e.Key != "Enter" || e.Repeat || !Enabled || _view == null) return;
-        var text = _input?.Trim() ?? "";
-        if (_urlFilter)
+        if (_initialSearch is { } text)
         {
-            _urlFilter = false;
-            await _view.ClearFilterAsync();
+            _initialSearch = null;
+            await _view.QuickSearchAsync(text);
         }
-        if (_view.QuickSearchText != text) await _view.QuickSearchAsync(text);
-        else await RefreshAsync();
-    }
-
-    private async Task ClearAsync()
-    {
-        if (!Enabled || _view == null) return;
-        _input = "";
-        _urlFilter = false;
-        if (_view.HasActiveFilter) await _view.ClearFilterAsync();
-        if (_view.QuickSearchText.Length != 0) await _view.QuickSearchAsync("");
+        StateHasChanged();
+        await JS.InvokeAsync<bool>("clayGridInline.focusFirst", ".resources-search input");
     }
 
     private Task RefreshAsync()
@@ -240,8 +224,10 @@
             _persons = query.Persons;
             _firstQuery = true;
             _input = query.Text;
-            _urlFilter = query.Text.Length != 0;
+            _initialSearch = RendererInfo.IsInteractive && !string.IsNullOrWhiteSpace(query.Text)
+                ? query.Text : null;
             _focusPending = true;
+            _initialLevelReady = false;
             _options = new ClayTreeOptions
             {
                 TreeId = $"resources-{CurrentUser.Id}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
@@ -254,7 +240,7 @@
                 ReparentNodeAsync = ReparentAsync, ReorderNodeAsync = ReorderAsync,
                 FilterColumns =
                 [
-                    new() { SqlName = "Name", UrlKey = entry.Restore == null ? "search" : null, DisplayName = "Ресурс", ColumnType = ColumnType.Text },
+                    new() { SqlName = "Name", UrlKey = !RendererInfo.IsInteractive && entry.Restore == null ? "search" : null, DisplayName = "Ресурс", ColumnType = ColumnType.Text },
                     new() { SqlName = "LatinName", DisplayName = "Международное название", ColumnType = ColumnType.Text },
                     new() { SqlName = "Id", DisplayName = "Код ресурса", ColumnType = ColumnType.Number }
                 ]
@@ -285,18 +271,24 @@
     private async Task ApplyAsync(string? where, DynamicParameters parameters, int limit)
     {
         if (!Enabled || _tree == null || _applied == null) return;
+        _initialLevelReady = true;
+        if (_initialSearch != null && where == null)
+        {
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
         var ct = Begin();
         var version = _revision;
         var initial = _firstQuery;
         _firstQuery = false;
         var text = _view?.QuickSearchText ?? "";
         var predicate = where;
-        if (_urlFilter && where != null && where.StartsWith("Name LIKE @p0 ", StringComparison.Ordinal)
-            && parameters.ParameterNames.Count() == 1)
+        if (initial && !RendererInfo.IsInteractive && !string.IsNullOrWhiteSpace(_entry!.Text) && _entry.Restore == null)
         {
             text = _entry!.Text;
             predicate = null;
         }
+        if (_applied.Text != text) _input = text;
         var query = _applied with { Text = text, Contains = false, Restore = initial ? _entry!.Restore : null,
             Persons = _persons, HasTreeFilter = where != null };
         _tree.SetResult(new([], new HashSet<int>(), 0), query);
