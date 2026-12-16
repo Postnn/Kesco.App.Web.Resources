@@ -3,42 +3,47 @@
 @inject PersonSelectDataSource Persons
 @inject IConfiguration Config
 
-<MudDialog>
+<MudDialog Class="resource-org-dialog">
     <DialogContent>
-        <ClaySelect TItem="PersonLookup" TValue="int?" DataSource="Persons" Options="_options"
-                    ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)"
-                    Value="_selected" ValueChanged="AddAsync" />
-        @if (_items.Count == 0)
-        {
-            <ClayCheckbox State="_unused" StateChanged="@(x => _unused = x == true)" Label="Только неиспользуемые ресурсы" />
-        }
-        else
-        {
-            @if (_items.Count > 1)
+        <div class="resource-org-filter">
+            <ClaySelect @ref="_lookup" TItem="PersonLookup" TValue="int?" DataSource="Persons" Options="_options"
+                        ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)"
+                        Value="_selected" ValueChanged="AddAsync" />
+            @if (_items.Count == 0)
             {
-                <ClayCheckbox State="_all" StateChanged="@(x => _all = x == true)" Label="Связаны со всеми организациями (И)" />
+                <ClayCheckbox State="_unused" StateChanged="@(x => _unused = x == true)" Label="Только неиспользуемые ресурсы" />
             }
-            @foreach (var item in _items)
+            else
             {
-                <div @key="item.Id" class="d-flex align-center" tabindex="0" @onkeydown="@(e => DeleteKey(e, item))">
-                    <ClayButton Icon="@Icons.Material.Filled.Close" Text="Удалить из списка" OnClick="@(() => Remove(item))" />
-                    @if (PersonLink(item.Id) is string url)
-                    {
-                        <a href="@url" target="_blank" rel="noopener">@item.Name</a>
-                    }
-                    else
-                    {
-                        @item.Name
-                    }
-                </div>
+                <ClayCheckbox State="_enabled" StateChanged="@(x => _enabled = x == true)" Label="Учитывать организации" />
+                @if (_items.Count > 1)
+                {
+                    <ClayCheckbox State="_all" StateChanged="@(x => _all = x == true)" Label="Связаны со всеми организациями (И)" />
+                }
+                @foreach (var item in _items)
+                {
+                    <div @key="item.Id" class="resource-org-row" tabindex="0" @onkeydown="@(e => DeleteKey(e, item))">
+                        <ClayButton Icon="@Icons.Material.Filled.Close" Text="Удалить из списка" OnClick="@(() => Remove(item))" />
+                        @if (PersonLink(item.Id) is string url)
+                        {
+                            <a href="@url" target="_blank" rel="noopener">@item.Name</a>
+                        }
+                        else
+                        {
+                            @item.Name
+                        }
+                    </div>
+                }
             }
-        }
-        @if (_error != null)
-        {
-            <MudAlert Severity="Severity.Warning">@_error</MudAlert>
-        }
+            @if (_error != null)
+            {
+                <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+            }
+        </div>
     </DialogContent>
     <DialogActions>
+        <ClayToolbarButton Options="_clear" Disabled="@(_busy || _error != null)" OnClick="ClearAsync" />
+        <MudSpacer />
         <ClayToolbarButton Options="_ok" Disabled="@(_busy || _error != null)" OnClick="Accept" />
         <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
     </DialogActions>
@@ -48,17 +53,23 @@
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
     /// <summary>Исходный фильтр остаётся неизменным при отмене.</summary>
     [Parameter, EditorRequired] public ResourcePersons Initial { get; set; } = null!;
+    private ClaySelect<PersonLookup, int?> _lookup = null!;
+    private readonly ClayToolbarButtonOptions _clear = new() { Text = "Очистить", Icon = Icons.Material.Filled.ClearAll };
     private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
-    private readonly ClaySelectOptions _options = new() { Label = "Организация", AutoSelectSingle = true };
+    private readonly ClaySelectOptions _options = new() { Label = "Организация", Placeholder = "Введите название организации", AutoSelectSingle = true };
     private readonly List<PersonLookup> _items = [];
     private int? _selected;
-    private bool _all, _unused, _busy;
+    /// <summary>Подтверждённое условие и названия для подсказки на панели дерева.</summary>
+    public sealed record Selection(ResourcePersons Filter, PersonLookup[] Items);
+
+    private bool _enabled, _all, _unused, _busy;
     private string? _error;
 
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
+        _enabled = Initial.Enabled;
         _all = Initial.All;
         _unused = Initial.Enabled && Initial.Ids.Count == 0;
         _busy = true;
@@ -88,12 +99,22 @@
             if (item != null)
             {
                 _items.Add(item);
+                _enabled = true;
                 _unused = false;
             }
             else _error = "Организация недоступна. Закройте окно и повторите выбор.";
         }
         catch (Microsoft.Data.SqlClient.SqlException) { _error = "Фильтр не применён."; }
         finally { _selected = null; _busy = false; }
+    }
+
+    private async Task ClearAsync()
+    {
+        if (_busy || _error != null) return;
+        _items.Clear();
+        _enabled = _all = _unused = false;
+        _selected = null;
+        await _lookup.ClearAsync();
     }
 
     private void Remove(PersonLookup item) => _items.Remove(item);
@@ -106,6 +127,9 @@
     private void Accept()
     {
         if (!_busy && _error == null)
-            Dialog.Close(DialogResult.Ok(new ResourcePersons(_items.Count > 0 || _unused, _all, _items.Select(x => x.Id).ToArray())));
+        {
+            var filter = new ResourcePersons(_items.Count > 0 ? _enabled : _unused, _all, _items.Select(x => x.Id).ToArray());
+            Dialog.Close(DialogResult.Ok(new Selection(filter, _items.ToArray())));
+        }
     }
 }

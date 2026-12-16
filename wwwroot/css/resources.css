@@ -7,3 +7,28 @@
     flex: 1 1 220px;
     justify-content: flex-end;
 }
+
+.mud-dialog.resource-org-dialog {
+    max-width: 480px;
+}
+
+/* ClaySelect ограничивает список свободным местом в прокручиваемом диалоге. */
+.resource-org-filter {
+    min-height: min(40dvh, 210px);
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+    overflow-wrap: anywhere;
+}
+
+/* Ширина первой колонки и интервал совпадают с ClayCheckbox. */
+.resource-org-row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 8px;
+}
+
+.resource-org-row > :first-child {
+    justify-self: center;
+}
