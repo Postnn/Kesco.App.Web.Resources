@@ -8,61 +8,87 @@
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
 @inject IDialogService Dialogs
+@inject IConfiguration Config
+@using Clayzor.Lib.Web.Controls.Services
+@using Microsoft.AspNetCore.WebUtilities
 
-<PageTitle>@(_row?.Name ?? "Карточка ресурса")</PageTitle>
+<PageTitle>@(_action == ResourceAction.New ? "Новый ресурс" : _row?.Name ?? "Карточка ресурса")</PageTitle>
 @if (_error != null)
 {
     <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
 }
-@if (_row != null && _employee != null)
+@if (_loading)
 {
-    <ResourceCard @key="(_row, _action)" Row="_row" Employee="_employee" Action="_action" Saved="SavedAsync" Close="CloseAsync" Command="CommandAsync" Restricted="@Restricted" />
+    <MudProgressLinear Indeterminate="true" aria-label="Загрузка карточки ресурса" />
+    <ClayEntityForm Loading="true" LoadingText="Загрузка карточки ресурса…" />
+}
+else if (_row != null && _employee != null)
+{
+    <ResourceCard @key="(_row, _action)" Row="_row" Employee="_employee" Action="_action" Saved="SavedAsync" Reloaded="@(row => _row = row)" ReturnOnOk="@(_input?.Return != ResourceReturn.Browse)" Close="CloseAsync" Locate="LocateAsync" Command="CommandAsync" InitialText="@_input?.Text" Area="_area" Existing="UseExistingAsync" PersonIds="_persons" />
 }
 
 @code {
     [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
     [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
-    [SupplyParameterFromQuery(Name = "id")] private int? Id { get; set; }
-    [SupplyParameterFromQuery(Name = "parentId")] private int? Parent { get; set; }
-    [SupplyParameterFromQuery(Name = "copyID")] private int? Copy { get; set; }
+    [SupplyParameterFromQuery(Name = "id")] private string? Id { get; set; }
+    [SupplyParameterFromQuery(Name = "parentId")] private string? Parent { get; set; }
+    [SupplyParameterFromQuery(Name = "copyID")] private string? Copy { get; set; }
+    private ResourceCardEntry? _input;
     private ResourceNode? _row;
     private Employee? _employee;
     private ResourceAction _action;
     private string? _error;
     private int _generation;
-    private bool Restricted => Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query)
-        .Keys.Any(x => x.Equals("resourceRoot", StringComparison.OrdinalIgnoreCase) || x.Equals("parent", StringComparison.OrdinalIgnoreCase));
+    private bool _loading = true;
+    private ResourceQuery? _area;
+    private int[]? _persons;
+    private bool _returnSent, _returnFailed;
 
     /// <inheritdoc />
     protected override async Task OnParametersSetAsync()
     {
+        if (!RendererInfo.IsInteractive) return;
         var current = ++_generation;
+        _loading = true;
+        _returning = false;
         _row = null;
         _error = null;
-        if (new[] { Id, Parent, Copy }.Count(v => v > 0) != 1 || Id < 0 || Parent <= 0 || Copy <= 0)
-        {
-            _error = "Укажите код ресурса, родителя или образца.";
-            return;
-        }
-        var source = Parent ?? Copy ?? Id!.Value;
-        var action = Parent.HasValue ? ResourceAction.Child : Copy.HasValue ? ResourceAction.Copy : ResourceAction.Open;
+        _returnSent = _returnFailed = false;
         try
         {
+            var address = new Uri(Navigation.Uri);
+            var input = ResourceCardEntry.Parse(address, Config);
+            var source = input.Source;
+            var action = input.Action;
+            _input = input;
+            _persons = input.Window.Organisations;
+            _area = new ResourceQuery(input.Window.Scope, new ResourcePersons(_persons != null, false, _persons ?? []), "", false);
             var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
             _employee ??= await Employee.GetCurrentWithRolesAsync(Users, login, default);
-            if (_employee is not { Id: > 0 }) return;
-            var row = await ResourceNode.ReadCardAsync(Db, source);
+            if (current != _generation || _employee is not { Id: > 0 }) return;
+            if (action == ResourceAction.New)
+            {
+                _row = new ResourceNode { Scale = 0, Editable = true };
+                _action = action;
+                return;
+            }
+            var row = await ResourceNode.ReadCardAsync(Db, source, input.Window.Scope);
             if (row == null || (action == ResourceAction.Copy && row.Parent is not > 0)) return;
+            if (action == ResourceAction.Copy && input.Window.Scope.Roots.Count != 0 &&
+                await ResourceNode.ReadCardAsync(Db, row.Parent!.Value, input.Window.Scope) == null)
+                throw new FormatException("Родитель копии находится вне доступной области.");
             var allowed = await ResourceNode.MenuAsync(Persons, source, _employee.Id);
             if (current != _generation || (action != ResourceAction.Open && (!allowed || !row.Editable))) return;
             _row = row;
             _action = action;
             _error = null;
         }
+        catch (FormatException ex) { if (_generation == current) _error = ex.Message; }
         catch (SqlException) { /* Контекст SQL зарегистрирован DbManager. */ }
         finally
         {
-            if (_generation == current && _row == null) _error = "Ресурс не найден или недоступен.";
+            if (_generation == current) _loading = false;
+            if (_generation == current && _row == null) _error ??= "Ресурс не найден или недоступен.";
         }
     }
 
@@ -72,14 +98,15 @@
         if (action == ResourceAction.Delete)
         {
             if (row.Parent is not > 0) return;
+            var generation = _generation;
             var dialog = await Dialogs.ShowExAsync<ResourceDelete>("Удаление ресурса",
-                new DialogParameters { [nameof(ResourceDelete.Row)] = row, [nameof(ResourceDelete.Actor)] = _employee.Id },
+                new DialogParameters { [nameof(ResourceDelete.Row)] = row, [nameof(ResourceDelete.Actor)] = _employee.Id, [nameof(ResourceDelete.Scope)] = _area?.Scope },
                 new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, FullWidth = true, MaxWidth = MaxWidth.Small });
-            if (await dialog.Result is { Canceled: false, Data: true })
+            if (await dialog.Result is { Canceled: false, Data: true } && generation == _generation && ReferenceEquals(row, _row))
             {
                 _row = null;
                 await JS.InvokeAsync<bool>("resourceCard.saved", row.Id);
-                await CloseAsync();
+                if (generation == _generation) await CloseAsync();
             }
             return;
         }
@@ -87,20 +114,95 @@
         {
             var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
             {
-                ["id"] = null, ["parentId"] = action == ResourceAction.Child ? row.Id : null,
+                ["id"] = null, ["text"] = null, ["search"] = null, ["new"] = null, ["parentId"] = action == ResourceAction.Child ? row.Id : null,
                 ["copyID"] = action == ResourceAction.Copy ? row.Id : null
             });
             Navigation.NavigateTo(url, replace: true);
         }
     }
 
+    private bool _returning;
+
+    private async Task LocateAsync()
+    {
+        if (_input == null || _row == null || _returning) return;
+        if (_input.Return != ResourceReturn.Browse)
+        {
+            await ReturnAsync(_row.Id, _row.Name, false);
+            return;
+        }
+        var values = new Dictionary<string, string?> { ["resID"] = _row.Id.ToString(), ["clid"] = _input.Clid.ToString() };
+        if (_input.Window.Scope.Roots.Count > 0) values["resourceRoot"] = string.Join(",", _input.Window.Scope.Roots.Select(r => r.Id));
+        if (_persons != null) values["orgList"] = string.Join(",", _persons);
+        Navigation.NavigateTo(QueryHelpers.AddQueryString("Search.aspx", values));
+    }
+
+    private async Task ReturnAsync(int id, string label, bool duplicate)
+    {
+        if (_input == null || _area == null || _returning || _returnSent) return;
+        var generation = _generation;
+        _returning = true;
+        try
+        {
+            var current = await ResourceSearch.ChoiceAsync(Db, _area, id, default);
+            if (generation != _generation) return;
+            if (current == null || (!duplicate && current.Name != label))
+                throw new FormatException("Ресурс изменился или не соответствует ограничениям вызывающей формы.");
+            var sent = _input.Return switch
+            {
+                ResourceReturn.Clay => await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", _input.RequestId, id),
+                ResourceReturn.Mvc => await ClayDialogResult.ReturnAsync(JS, Navigation, Config,
+                    new[] { new { value = id.ToString(System.Globalization.CultureInfo.InvariantCulture), label = duplicate ? "" : current.Name } }, false),
+                ResourceReturn.Legacy => await JS.InvokeAsync<bool>("resourceCard.returnLegacy", id, duplicate),
+                _ => false
+            };
+            if (generation != _generation) return;
+            _returnSent = sent;
+            if (!_returnSent) _error = "Не удалось передать ресурс вызывающей форме.";
+        }
+        catch (FormatException e) { if (generation == _generation) _error = e.Message; }
+        catch (SqlException) { /* Контекст передан DbManager. */ }
+        finally { if (generation == _generation) _returning = false; }
+    }
+
+    private async Task UseExistingAsync(int id)
+    {
+        if (_input?.Return != ResourceReturn.Browse)
+        {
+            await ReturnAsync(id, "", true);
+            return;
+        }
+        if (await JS.InvokeAsync<bool>("resourceCard.returnLegacy", id, true))
+            return;
+        var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+            { ["id"] = id, ["parentId"] = null, ["copyID"] = null, ["new"] = null });
+        Navigation.NavigateTo(url, forceLoad: true, replace: true);
+    }
+
     private async Task SavedAsync(ResourceNode saved)
     {
+        var generation = _generation;
         _row = saved;
         _action = ResourceAction.Open;
-        if (!await JS.InvokeAsync<bool>("resourceCard.saved", saved.Id))
+        if (_input?.Return != ResourceReturn.Browse)
+        {
+            await ReturnAsync(saved.Id, saved.Name, false);
+            if (generation != _generation) return;
+            _returnFailed = !_returnSent;
+            if (_returnFailed) _error = "Ресурс сохранён, но вызывающее окно не получило ответ.";
+            return;
+        }
+        if (!await JS.InvokeAsync<bool>("resourceCard.saved", saved.Id) && generation == _generation)
             _error = "Ресурс сохранён. Не удалось обновить родительское дерево.";
     }
 
-    private Task CloseAsync() => JS.InvokeVoidAsync("window.close").AsTask();
+    private Task CloseAsync()
+    {
+        if (_returnFailed)
+        {
+            _returnFailed = false;
+            return Task.CompletedTask;
+        }
+        return _returnSent ? Task.CompletedTask : JS.InvokeVoidAsync("window.close").AsTask();
+    }
 }

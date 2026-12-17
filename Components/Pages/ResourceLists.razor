@@ -1,0 +1,154 @@
+@page "/ResOrgList.aspx"
+@page "/ResOrgList"
+@page "/ResUserList.aspx"
+@page "/ResUserList"
+@using Clayzor.Lib.DALC
+@using Clayzor.Lib.Entities.Inventory
+@using Microsoft.Data.SqlClient
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Auth
+@inject DbManager Db
+@inject IJSRuntime JS
+@inject IDialogService Dialogs
+@implements IDisposable
+
+<PageTitle>@Title</PageTitle>
+<NavigationLock ConfirmExternalNavigation="Modified" />
+<ClayEntityForm Loading="_busy" LoadingText="@(Loading ? "Загрузка…" : "Сохранение…")">
+    <Toolbar>
+        <ClayToolbar>
+            <ClayToolbarButton Options="_ok" Disabled="@(_busy || _people?.Busy == true || _row == null)" OnClick="@(() => SaveAsync(true))" />
+            <ClayToolbarButton Options="_apply" Disabled="@(!Modified || _busy || _people?.Busy == true)" OnClick="@(() => SaveAsync(false))" />
+            <ClayToolbarButton Options="_cancel" Disabled="@(_busy || _people?.Busy == true)" OnClick="CancelAsync" />
+        </ClayToolbar>
+    </Toolbar>
+    <ChildContent>
+        @if (_error != null)
+        {
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+        }
+        @if (_row != null && _employee != null)
+        {
+            <MudText Typo="Typo.h6" Class="mb-2">@Title — @_row.Name</MudText>
+            @if (_isRights)
+            {
+                <ResourcePermissions @ref="_rights" @key="_revision" ResourceId="_row.Id" ParentId="_row.Parent" CurrentUser="_employee" Active="true" Changed="StateHasChanged" />
+            }
+            else
+            {
+                <ResourcePeople @ref="_people" @key="_revision" Row="_row" Employee="_employee" State="_state" Changed="StateHasChanged" Saved="NotifyAsync" />
+            }
+        }
+    </ChildContent>
+</ClayEntityForm>
+
+@code {
+    [Inject(Key = "DS_user")] private DbManager Users { get; set; } = null!;
+    [Inject(Key = "DS_person")] private DbManager Persons { get; set; } = null!;
+    [SupplyParameterFromQuery(Name = "id")] private string? Id { get; set; }
+    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
+    private readonly ClayToolbarButtonOptions _apply = new() { Text = "Применить", Icon = Icons.Material.Filled.Save };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
+    private ResourcePermissions? _rights;
+    private ResourcePeople? _people;
+    private ResourceScales _state = null!;
+    private ResourceNode? _row;
+    private Employee? _employee;
+    private string? _error;
+    private bool _isRights, _busy;
+    private int _revision;
+    private int _generation;
+
+    /// <inheritdoc />
+    public void Dispose() => _generation++;
+    private string Title => _isRights ? "Права на редактирование" : "Список лиц, использующих ресурс";
+    private bool Loading => _row == null;
+    private bool Modified => _isRights ? _rights?.Modified == true : _state?.Modified == true;
+
+    /// <inheritdoc />
+    protected override async Task OnParametersSetAsync()
+    {
+        var generation = ++_generation;
+        _revision++;
+        _busy = true;
+        _error = null;
+        _state = null!;
+        _people = null;
+        _rights = null;
+        _row = null;
+        _isRights = new Uri(Navigation.Uri).AbsolutePath.Contains("/ResUserList", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var window = Clayzor.Lib.Web.DBSelect.Equipment.ResourceWindowScope.Parse(new Uri(Navigation.Uri));
+            var id = ResourceScope.Code(Id ?? "");
+            var login = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            _employee ??= await Employee.GetCurrentWithRolesAsync(Users, login, default);
+            if (_employee is not { Id: > 0 }) throw new FormatException("Не удалось определить сотрудника.");
+            var row = await ResourceNode.ReadCardAsync(Db, id, window.Scope);
+            if (generation != _generation) return;
+            _state = new ResourceScales(id);
+            _row = row ?? throw new FormatException("Ресурс не найден или недоступен.");
+        }
+        catch (FormatException e) { if (generation == _generation) _error = e.Message; }
+        catch (SqlException) { /* DbManager */ }
+        finally { if (generation == _generation) _busy = false; }
+    }
+
+    private async Task SaveAsync(bool close)
+    {
+        if (_busy || _people?.Busy == true || _row == null || _employee == null) return;
+        var generation = _generation;
+        var source = _row;
+        var actor = _employee.Id;
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (Modified)
+            {
+                if (_isRights)
+                {
+                    var allowed = await ResourceNode.MenuAsync(Persons, source.Id, actor);
+                    if (generation != _generation) return;
+                    if (!allowed)
+                        throw new FormatException("Права на ресурс изменились.");
+                    await source.SaveLinksAsync(Db, actor, _rights!.Changes(), null);
+                    if (generation != _generation) return;
+                    _rights = null;
+                    _revision++;
+                    await NotifyAsync();
+                }
+                else if (_people == null || !await _people.ApplyAsync(null)) return;
+            }
+            if (generation == _generation && close) await JS.InvokeVoidAsync("window.close");
+        }
+        catch (FormatException e) { if (generation == _generation) _error = e.Message; }
+        catch (SqlException) { /* DbManager */ }
+        finally { if (generation == _generation) _busy = false; }
+    }
+
+    private async Task NotifyAsync()
+    {
+        var generation = _generation;
+        if (_row != null && !await JS.InvokeAsync<bool>("resourceCard.saved", _row.Id) && generation == _generation)
+            _error = "Изменения сохранены. Обновите родительскую карточку.";
+    }
+
+    private async Task CancelAsync()
+    {
+        var generation = _generation;
+        if (Modified)
+        {
+            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Отмена изменений",
+                new DialogParameters { [nameof(ConfirmDialog.Message)] = "Отменить несохранённые изменения?" },
+                new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
+            if (await dialog.Result is not { Canceled: false } || generation != _generation) return;
+        }
+        _generation++;
+        _rights = null;
+        _state?.Reset();
+        _row = null;
+        StateHasChanged();
+        await JS.InvokeVoidAsync("window.close");
+    }
+}

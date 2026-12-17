@@ -1,8 +1,8 @@
 @using System.Globalization
 
-<MudDialog>
+<MudDialog Class="resource-unit-dialog">
     <DialogContent>
-        <div class="resource-extra-unit d-flex flex-column gap-2">
+        <div class="resource-extra-unit">
             @if (_error != null)
             {
                 <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
@@ -21,8 +21,8 @@
             <ClayToolbarButton Options="_delete" OnClick="Remove" />
             <MudSpacer />
         }
-        <ClayToolbarButton Options="_ok" OnClick="Accept" />
         <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+        <ClayToolbarButton Options="_ok" OnClick="Accept" />
     </DialogActions>
 </MudDialog>
 
@@ -39,10 +39,10 @@
 
     private readonly ResourceChoices<ResourceOption> _choices = new(x => x.Id, x => x.Caption);
     private readonly ClaySelectOptions _lookup = new() { Label = "Единица измерения", Required = true };
-    private readonly ClayTextBoxOptions _digits = new() { Label = "Точность", Required = true, MaxLength = 1 };
-    private readonly ClayTextBoxOptions _quantity = new() { Label = "Количество", Required = true };
-    private readonly ClayTextBoxOptions _ratio = new() { Label = "Эквивалент", Required = true };
-    private readonly ClayTextBoxOptions _weight = new() { Label = "Масса брутто" };
+    private readonly ClayTextBoxOptions _digits = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Точность", Required = true, MaxLength = 1 };
+    private readonly ClayTextBoxOptions _quantity = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Количество", Required = true };
+    private readonly ClayTextBoxOptions _ratio = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Эквивалент", Required = true };
+    private readonly ClayTextBoxOptions _weight = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Масса брутто" };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
     private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
@@ -75,13 +75,17 @@
                 throw new FormatException("Укажите дополнительную единицу измерения.");
             if (!int.TryParse(_scale, out var scale) || scale is < 0 or > 8)
                 throw new FormatException("Укажите целую точность от 0 до 8.");
-            Finish(new ResourceExtraUnit
+            var row = new ResourceExtraUnit
             {
                 Id = Initial?.Id ?? 0, UnitId = unit.Id, Name = unit.Name, Scale = scale,
                 Amount = ResourceUnitChanges.ParseNumber(_amount ?? "", 4, "Количество"),
                 Equivalent = ResourceUnitChanges.ParseNumber(_equivalent ?? "", 4, "Эквивалент"),
                 Gross = string.IsNullOrWhiteSpace(_gross) ? null : ResourceUnitChanges.ParseNumber(_gross, 3, "Масса брутто")
-            });
+            };
+            // Вычисляемый коэффициент сохраняет смысл, только пока исходное соотношение не изменилось.
+            if (Initial != null && Initial.UnitId == row.UnitId && Initial.Amount == row.Amount && Initial.Equivalent == row.Equivalent)
+                row = row with { Coefficient = Initial.Coefficient };
+            Finish(row);
         }
         catch (FormatException e) { _error = e.Message; }
     }

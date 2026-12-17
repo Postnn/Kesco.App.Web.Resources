@@ -14,17 +14,17 @@
         </MudRadioGroup>
         @if (_mode == "replace")
         {
-            <ClaySelect TItem="ResourceLookup" TValue="int?" DataSource="Source" Options="_options"
+            <ClaySelect TItem="ResourceLookup" TValue="int?" DataSource="_choices" Options="_options"
                         ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)" @bind-Value="_replacement" />
         }
         @if (_failed && !_warningClosed)
         {
-            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warningClosed = true)">Удаление не подтверждено. Обновите дерево и проверьте состояние ресурса.</MudAlert>
+            <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warningClosed = true)">Удаление не подтверждено. Обновите дерево и проверьте состояние ресурса. @if (_mode == "replace") { <span>У обоих ресурсов должна быть одинаковая основная единица измерения.</span> }</MudAlert>
         }
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_delete" Disabled="@(!Ready)" OnClick="DeleteAsync" />
         <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="@(() => Dialog.Cancel())" />
+        <ClayToolbarButton Options="_delete" Disabled="@(!Ready)" OnClick="DeleteAsync" />
     </DialogActions>
 </MudDialog>
 
@@ -37,6 +37,14 @@
     [Parameter, EditorRequired] public ResourceNode Row { get; set; } = null!;
     /// <summary>Код текущего сотрудника.</summary>
     [Parameter] public int Actor { get; set; }
+    /// <summary>Корни справочника, доступные в вызывающей форме.</summary>
+    [Parameter] public ResourceScope? Scope { get; set; }
+    private IClaySelectDataSource<ResourceLookup, int?> _choices = null!;
+
+    /// <inheritdoc />
+    protected override void OnInitialized() =>
+        _choices = Scope is { Roots.Count: > 0 } ? Source.ForParents(Scope, null) : Source;
+
     private readonly ClaySelectOptions _options = new() { Label = "Заменить ресурсом", Required = true };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
     private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
@@ -51,7 +59,7 @@
         _busy = true;
         try
         {
-            if (await Row.DeleteCardAsync(Db, Persons, Users, Actor, _mode == "delete" ? -1 : _replacement!.Value))
+            if (await Row.DeleteCardAsync(Db, Persons, Users, Actor, _mode == "delete" ? -1 : _replacement!.Value, Scope))
                 Dialog.Close(DialogResult.Ok(true));
             else _failed = true;
         }

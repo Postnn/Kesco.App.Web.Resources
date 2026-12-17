@@ -19,6 +19,15 @@ public sealed class ResourceTree : IClayTreeDataSource, IClayTreeStateStore
     /// <summary>Раскрытые ветви текущего окна.</summary>
     public Func<IReadOnlySet<string>>? OpenBranches { get; init; }
 
+    /// <summary>Состояние именно этого окна перед ручным обновлением.</summary>
+    public ClayTreeState? RefreshState { get; set; }
+
+    /// <summary>Синхронизация карточки по мере восстановления выделенного уровня.</summary>
+    public Func<ResourceNode, Task>? RestoreCard { get; init; }
+
+    /// <summary>Текущее выделение ClayTree.</summary>
+    public Func<int?>? SelectedId { get; init; }
+
     /// <summary>Загрузка актуального снимка страницы.</summary>
     public Func<string?, DynamicParameters, int, Task>? Search { get; init; }
 
@@ -117,6 +126,8 @@ public sealed class ResourceTree : IClayTreeDataSource, IClayTreeStateStore
         if (generation != _generation || ct.IsCancellationRequested) return new([]);
         foreach (var child in _loaded.Values.Where(x => x.Parent == parent).ToArray()) _loaded.Remove(child.Id);
         foreach (var child in rows) _loaded[child.Id] = child;
+        if (RestoreCard != null && SelectedId?.Invoke() is int selected && rows.FirstOrDefault(x => x.Id == selected) is { } restored)
+            await RestoreCard(restored);
         return new(rows.Select(x => Map(x, request.Parent)).ToArray());
     }
 
@@ -124,7 +135,14 @@ public sealed class ResourceTree : IClayTreeDataSource, IClayTreeStateStore
     public async Task<ClayTreeState?> LoadAsync(string treeId, CancellationToken ct = default)
     {
         if (_query.HasTreeFilter) return null;
-        if (_query.Restore is not int id) return await _store.LoadAsync(treeId, ct);
+        if (_query.Restore is not int id)
+        {
+            var state = RefreshState ?? await _store.LoadAsync(treeId, ct);
+            RefreshState = null;
+            if (state != null && RestoreCard != null && int.TryParse(state.SelectedIds.FirstOrDefault(), out var selected)
+                && Find(selected) is { } row) await RestoreCard(row);
+            return state;
+        }
         return new ClayTreeState
         {
             ExpandedIds = Result.Nodes.Where(x => !Result.Matches.Contains(x.Id) || x.Id == id)

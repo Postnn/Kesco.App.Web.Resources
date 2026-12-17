@@ -3,16 +3,28 @@
 @using Microsoft.Data.SqlClient
 @inject DbManager Db
 @inject IDialogService Dialogs
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 @inject IConfiguration Configuration
 @inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
 
-<NavigationLock ConfirmExternalNavigation="@Modified" />
+<NavigationLock ConfirmExternalNavigation="@(Modified && !_choosingExisting)" />
+@if (_loadingOptions || _loadingEditor)
+{
+    <MudProgressLinear Indeterminate="true" aria-label="Загрузка карточки ресурса" />
+}
 <ClayEntityForm Changed="@(!Creating ? new ClayChangeInfo(Row.ChangedBy, _editor, Row.ChangedAt) : null)"
-                Loading="@(_saving || _loadingOptions)" LoadingText="Сохранение ресурса…">
+                Loading="@(_saving || _loadingOptions)" LoadingText="@(_saving ? "Сохранение ресурса…" : "Загрузка карточки ресурса…")">
     <Toolbar>
         <ClayToolbar>
             @if (!Embedded)
             {
+                @if (!Creating && Locate.HasDelegate)
+                {
+                    <ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Показать в справочнике ресурсов"
+                                Disabled="@(_saving || Modified)" OnClick="Locate" />
+                }
                 <ClayToolbarButton Options="_ok" Disabled="@(_saving || (Creating && !Writable))" OnClick="@(() => SaveAsync(true))" />
             }
             <ClayToolbarButton Options="_apply" Disabled="@(!Writable || !Modified || _saving)" OnClick="@(() => SaveAsync(false))" />
@@ -39,87 +51,102 @@
         }
         <MudTabs @bind-ActivePanelIndex="_tab" KeepPanelsAlive="true" MinimumTabWidth="0px" HideSlider="true" Class="resource-tabs" TabPanelsClass="pt-2">
             <MudTabPanel Text="Данные ресурса">
-                <div class="resource-data">
-                    @if (Creating)
-                    {
-                        <MudText Typo="Typo.h6">@Title</MudText>
-                    }
-                    <ClayEditorFocusScope Label="Наименование русское" Ready="@(!Embedded && Writable)">
+                <ClayEditorFocusScope @ref="_focusScope" Label="Карточка ресурса" AdvanceOnEnter="true"
+                                      Ready="@(_ready && !_loadingOptions)" FocusOnReady="@(!Embedded && Row.Editable)">
+                    <div class="resource-data">
+                        @if (Creating)
+                        {
+                            <MudText Typo="Typo.h6">@Title</MudText>
+                        }
                         <ClayFieldChange Changed="@(_name != OriginalName)">
-                            <ClayTextArea @bind-Value="_name" Options="_ru" />
+                            <ClayTextArea @bind-Value="_name" @bind-Value:after="NameEdited" Options="_ru" />
                         </ClayFieldChange>
-                    </ClayEditorFocusScope>
-                    <ClayFieldChange Changed="@(_latin != OriginalLatin)">
-                        <ClayTextArea @bind-Value="_latin" Options="_en" />
-                    </ClayFieldChange>
-                    <ClayFieldChange Changed="@(_fields.Parent != OriginalFields.Parent)">
-                        <ClaySelect TItem="ResourceLookup" TValue="int?" DataSource="Parents" Options="_parentOptions"
-                                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)"
-                                    Value="_fields.Parent" ValueChanged="@(x => _fields = _fields with { Parent = x })" />
-                    </ClayFieldChange>
-                    <div class="resource-compact-field">
-                        <ClayFieldChange Changed="@(_fields.Vat != OriginalFields.Vat)">
-                            <ClayDropDownList TItem="ResourceOption" TValue="int" Items="_taxes" Options="_vatOptions"
-                                ValueSelector="@(x => x.Id)" TextSelector="@(x => x.Name)"
-                                Value="@(_fields.Vat ?? -1)" ValueChanged="@(x => _fields = _fields with { Vat = x == -1 ? null : x })" />
+                        <ClayFieldChange Changed="@(_latin != OriginalLatin)">
+                            <ClayTextArea @bind-Value="_latin" @bind-Value:after="NameEdited" Options="_en" />
                         </ClayFieldChange>
-                    </div>
-                    <div class="resource-compact-field">
-                        <ClayFieldChange Changed="@(_fields.Excise != OriginalFields.Excise)">
-                            <ClayDropDownList TItem="ResourceOption" TValue="int" Items="_excise" Options="_exciseOptions"
-                                ValueSelector="@(x => x.Id)" TextSelector="@(x => x.Name)"
-                                Value="@(_fields.Excise ?? -1)" ValueChanged="@(x => _fields = _fields with { Excise = x == -1 ? null : x })" />
+                        <ClayFieldChange Changed="@(_fields.Parent != OriginalFields.Parent)">
+                            <ClaySelect TItem="ResourceLookup" TValue="int?" DataSource="_parentSource" Options="_parentOptions"
+                                        ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)"
+                                        Value="_fields.Parent" ValueChanged="@(x => _fields = _fields with { Parent = x })" />
                         </ClayFieldChange>
-                    </div>
-                    <div class="resource-compact-field">
-                        <ClayFieldChange Changed="@(_fields.Unit != OriginalFields.Unit)">
-                            <ClaySelect @key="_unitVersion" TItem="ResourceOption" TValue="int?" DataSource="_units" Options="_unitOptions"
-                                ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Caption)"
-                                Value="_fields.Unit" ValueChanged="ChangeMainUnitAsync" />
-                        </ClayFieldChange>
-                    </div>
-                    <div class="resource-unit-line">
-                        <ClayField Options="_okei">
-                        @if (_units.Items.FirstOrDefault(x => x.Id == _fields.Unit)?.Okei is { Length: > 0 } okei)
+                        <div class="resource-compact-field">
+                            <ClayFieldChange Changed="@(_fields.Vat != OriginalFields.Vat)">
+                                <ClayDropDownList TItem="ResourceOption" TValue="int" Items="_taxes" Options="_vatOptions"
+                                    ValueSelector="@(x => x.Id)" TextSelector="@(x => x.Name)"
+                                    Value="@(_fields.Vat ?? -1)" ValueChanged="@(x => _fields = _fields with { Vat = x == -1 ? null : x })" />
+                            </ClayFieldChange>
+                        </div>
+                        <div class="resource-compact-field">
+                            <ClayFieldChange Changed="@(_fields.Excise != OriginalFields.Excise)">
+                                <ClayDropDownList TItem="ResourceOption" TValue="int" Items="_excise" Options="_exciseOptions"
+                                    ValueSelector="@(x => x.Id)" TextSelector="@(x => x.Name)"
+                                    Value="@(_fields.Excise ?? -1)" ValueChanged="@(x => _fields = _fields with { Excise = x == -1 ? null : x })" />
+                            </ClayFieldChange>
+                        </div>
+                        <div class="resource-compact-field">
+                            <ClayFieldChange Changed="@(_fields.Unit != OriginalFields.Unit)">
+                                <ClaySelect @key="_unitVersion" TItem="ResourceOption" TValue="int?" DataSource="_units" Options="_unitOptions"
+                                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Caption)"
+                                    Value="_fields.Unit" ValueChanged="ChangeMainUnitAsync" />
+                            </ClayFieldChange>
+                        </div>
+                        <div class="resource-unit-line">
+                            <ClayField Options="_okei">
+                            @if (_units.Items.FirstOrDefault(x => x.Id == _fields.Unit)?.Okei is { Length: > 0 } okei)
+                            {
+                                <span>@okei</span>
+                            }
+                            else
+                            {
+                                <MudText Color="Color.Error">отсутствует</MudText>
+                            }
+                            </ClayField>
+                            <ClayFieldChange Changed="@(_scale != OriginalScale)">
+                                <ClayTextBox @bind-Value="_scale" Options="_precision" />
+                            </ClayFieldChange>
+                        </div>
+                        @if (!Creating && PersonIds is { Length: > 0 })
                         {
-                            <span>@okei</span>
+                            @if (_scales.Context is { } link)
+                            {
+                                <div class="resource-person-scale">
+                                    <ClayTextBox Options="_individual" Value="@_scales.Personal" ValueChanged="@(x => _scales.Edit(link, x, true))" />
+                                    <MudText Typo="Typo.caption">@link.Name — @(link.Scale == null ? $"используется общая точность {_scale}" : $"индивидуальная точность {link.Scale}")</MudText>
+                                </div>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.caption">Отображается общая точность. Для изменения точности конкретного лица выберите его строку в списке лиц.</MudText>
+                            }
                         }
-                        else
+                        @if (_fields.Unit != null || _extra.Length > 0)
                         {
-                            <MudText Color="Color.Error">отсутствует</MudText>
+                            <MudText>Дополнительные единицы измерения</MudText>
+                            <ClayGrid TEntity="ResourceExtraUnit" Items="_extra" Options="_extraGrid" OnAdd="@(() => EditUnitAsync(null))">
+                                <ColumnDefs>
+                                    <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Единица" />
+                                    <ClayColumnDef ColumnId="2" SqlName="Amount" DisplayName="Количество" />
+                                    <ClayColumnDef ColumnId="3" SqlName="Equivalent" DisplayName="В основных единицах" />
+                                    <ClayColumnDef ColumnId="4" SqlName="Scale" DisplayName="Точность" />
+                                    <ClayColumnDef ColumnId="5" SqlName="Gross" DisplayName="Масса брутто" />
+                                </ColumnDefs>
+                                <RowActions Context="unit">
+                                    @if (Row.Editable)
+                                    {
+                                        <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить единицу" Disabled="@(!Writable)" OnClick="@(() => EditUnitAsync(unit))" />
+                                    }
+                                </RowActions>
+                                <Columns>
+                                    <ClayColumn TEntity="ResourceExtraUnit" ColumnId="1" TextSelector="@(x => x.Name)" />
+                                    <ClayColumn TEntity="ResourceExtraUnit" ColumnId="2" TextSelector="@(x => Format(x.Amount, x.Scale))" />
+                                    <ClayColumn TEntity="ResourceExtraUnit" ColumnId="3" TextSelector="@(x => Format(x.Equivalent, int.TryParse(_scale, out var scale) ? scale : null))" />
+                                    <ClayColumn TEntity="ResourceExtraUnit" ColumnId="4" TextSelector="@(x => x.Scale.ToString())" />
+                                    <ClayColumn TEntity="ResourceExtraUnit" ColumnId="5" TextSelector="@(x => Format(x.Gross, 3))" />
+                                </Columns>
+                            </ClayGrid>
                         }
-                        </ClayField>
-                        <ClayFieldChange Changed="@(_scale != OriginalScale)">
-                            <ClayTextBox @bind-Value="_scale" Options="_precision" />
-                        </ClayFieldChange>
                     </div>
-                    @if (_fields.Unit != null || _extra.Length > 0)
-                    {
-                        <MudText>Дополнительные единицы измерения</MudText>
-                        <ClayGrid TEntity="ResourceExtraUnit" Items="_extra" Options="_extraGrid" OnAdd="@(() => EditUnitAsync(null))">
-                            <ColumnDefs>
-                                <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Единица" />
-                                <ClayColumnDef ColumnId="2" SqlName="Amount" DisplayName="Количество" />
-                                <ClayColumnDef ColumnId="3" SqlName="Equivalent" DisplayName="В основных единицах" />
-                                <ClayColumnDef ColumnId="4" SqlName="Scale" DisplayName="Точность" />
-                                <ClayColumnDef ColumnId="5" SqlName="Gross" DisplayName="Масса брутто" />
-                            </ColumnDefs>
-                            <RowActions Context="unit">
-                                @if (Row.Editable)
-                                {
-                                    <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить единицу" Disabled="@(!Writable)" OnClick="@(() => EditUnitAsync(unit))" />
-                                }
-                            </RowActions>
-                            <Columns>
-                                <ClayColumn TEntity="ResourceExtraUnit" ColumnId="1" TextSelector="@(x => x.Name)" />
-                                <ClayColumn TEntity="ResourceExtraUnit" ColumnId="2" TextSelector="@(x => Format(x.Amount, x.Scale))" />
-                                <ClayColumn TEntity="ResourceExtraUnit" ColumnId="3" TextSelector="@(x => Format(x.Equivalent, int.TryParse(_scale, out var scale) ? scale : null))" />
-                                <ClayColumn TEntity="ResourceExtraUnit" ColumnId="4" TextSelector="@(x => x.Scale.ToString())" />
-                                <ClayColumn TEntity="ResourceExtraUnit" ColumnId="5" TextSelector="@(x => Format(x.Gross, 3))" />
-                            </Columns>
-                        </ClayGrid>
-                    }
-                </div>
+                </ClayEditorFocusScope>
             </MudTabPanel>
             @if (!Creating)
             {
@@ -127,10 +154,14 @@
                     @if (_tab == 1) { <ResourceTypes Row="Row" /> }
                 </MudTabPanel>
                 <MudTabPanel Text="Список лиц, использующих ресурс">
-                    @if (_tab == 2) { <ResourcePeople Row="Row" Employee="Employee" /> }
+                    <ClayButton Text="Открыть список лиц в отдельном окне" Icon="@Icons.Material.Filled.OpenInNew"
+                                Disabled="@(_scales.Modified || _people?.Busy == true || _saving)" OnClick="@(() => OpenListAsync(false))" />
+                    @if (_tab == 2) { <ResourcePeople @ref="_people" @key="(_rightsKey, _peopleKey)" Row="Row" Employee="Employee" State="_scales" Changed="StateHasChanged" /> }
                 </MudTabPanel>
                 <MudTabPanel Text="Права на редактирование">
-                    <ResourcePermissions @ref="_rights" @key="_rightsKey" ResourceId="Row.Id" CurrentUser="Employee" Active="@(_tab == 3)" Changed="StateHasChanged" />
+                    <ClayButton Text="Открыть права в отдельном окне" Icon="@Icons.Material.Filled.OpenInNew"
+                                Disabled="@(_rights?.Modified == true || _saving)" OnClick="@(() => OpenListAsync(true))" />
+                    <ResourcePermissions @ref="_rights" @key="(_rightsKey, _accessKey)" ResourceId="Row.Id" ParentId="Row.Parent" CurrentUser="Employee" Active="@(_tab == 3)" Changed="StateHasChanged" />
                 </MudTabPanel>
             }
         </MudTabs>
@@ -147,8 +178,20 @@
     [Parameter] public bool Embedded { get; set; }
     /// <summary>Начальное действие карточки.</summary>
     [Parameter] public ResourceAction Action { get; set; }
+    /// <summary>Ограничения родительского окна для проверки дублей.</summary>
+    [Parameter] public ResourceQuery? Area { get; set; }
+    /// <summary>Лица, явно переданные в адресе карточки.</summary>
+    [Parameter] public int[]? PersonIds { get; set; }
+    /// <summary>Выбор существующей записи без сохранения текущей.</summary>
+    [Parameter] public EventCallback<int> Existing { get; set; }
     /// <summary>Передача сохранённой записи владельцу формы.</summary>
     [Parameter] public EventCallback<ResourceNode> Saved { get; set; }
+    /// <summary>Принятый снимок после перечитывания без подтверждения сохранения.</summary>
+    [Parameter] public EventCallback<ResourceNode> Reloaded { get; set; }
+    /// <summary>ОК завершает подтверждённый выбор даже при неизменённой записи.</summary>
+    [Parameter] public bool ReturnOnOk { get; set; }
+    /// <summary>Возврат к дереву или вызывающему селектору без записи.</summary>
+    [Parameter] public EventCallback Locate { get; set; }
     /// <summary>Закрытие отдельного окна.</summary>
     [Parameter] public EventCallback Close { get; set; }
     /// <summary>Операции отдельного окна выполняются в той же форме.</summary>
@@ -163,9 +206,78 @@
     [Inject] private ResourceDetails Details { get; set; } = null!;
     [Inject] private Clayzor.Lib.Web.DBSelect.Equipment.ResourceSelectDataSource Parents { get; set; } = null!;
     [Inject] private Clayzor.Lib.Web.DBSelect.Employees.EmployeeSelectDataSource Employees { get; set; } = null!;
-    /// <summary>Не допускает переноса за границы заданного дерева.</summary>
-    [Parameter] public bool Restricted { get; set; }
-    private int _tab, _rightsKey;
+    /// <summary>Однократно декодированное начальное наименование из селектора.</summary>
+    [Parameter] public string? InitialText { get; set; }
+    private IClaySelectDataSource<ResourceLookup,int?> _parentSource = null!;
+    private ResourceScales _scales = null!;
+    private ResourcePeople? _people;
+    private readonly ClayTextBoxOptions _individual = new() { Label = "Точность для лица", LabelPlacement = ClayLabelPlacement.Left, MaxLength = 1 };
+    private int _tab, _rightsKey, _peopleKey, _accessKey;
+    private bool _disposed, _choosingExisting, _cancelPending;
+    private readonly Dictionary<bool, DotNetObjectReference<ListTarget>> _targets = [];
+
+    private async Task OpenListAsync(bool rights)
+    {
+        if (Creating || _saving || _disposed || (rights ? _rights?.Modified == true : _scales.Modified)) return;
+        if (!_targets.TryGetValue(rights, out var reference))
+        {
+            reference = DotNetObjectReference.Create(new ListTarget(this, rights));
+            _targets.Add(rights, reference);
+            await JS.InvokeVoidAsync("clayFormWindow.registerRefresh", reference.Value.Key, reference);
+        }
+        var route = (rights ? "ResUserList.aspx" : "ResOrgList.aspx") + $"?id={Row.Id}";
+        if (Area?.Scope.Roots.Count > 0) route += "&resourceRoot=" + string.Join(",", Area.Scope.Roots.Select(r => r.Id));
+        if (!await Windows.OpenAsync(Navigation.ToAbsoluteUri(route).AbsoluteUri,
+            $"resource-list-{reference.Value.Key}", refreshRegistrationId: reference.Value.Key))
+            _error = "Браузер заблокировал открытие списка.";
+    }
+
+    private sealed class ListTarget(ResourceCard owner, bool rights)
+    {
+        /// <summary>Идентификатор редактора в текущем окне.</summary>
+        public string Key { get; } = Guid.NewGuid().ToString("N");
+
+        /// <summary>Обновляет только соответствующую вкладку после независимого сохранения.</summary>
+        [JSInvokable]
+        public Task RefreshFromChildAsync() => owner.InvokeAsync(() => owner.RefreshListAsync(rights));
+    }
+
+    private async Task RefreshListAsync(bool rights)
+    {
+        if (_disposed) return;
+        if (_saving || (rights ? _rights?.Modified == true : _scales.Modified))
+            _error = "Список изменён в другом окне. Сохраните нужные значения и отмените устаревшие правки.";
+        else if (rights)
+        {
+            _accessKey++;
+            _rights = null;
+        }
+        else
+        {
+            var revision = _scales.Revision;
+            try
+            {
+                var links = await Details.PeopleAsync(Row.Id);
+                if (_disposed || _scales.Revision != revision) return;
+                _scales.Load(links.ToArray(), PersonIds);
+                _peopleKey++;
+            }
+            catch (SqlException) { /* DbManager */ }
+        }
+        StateHasChanged();
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        foreach (var target in _targets.Values)
+        {
+            try { await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh", target.Value.Key); }
+            catch (JSDisconnectedException) { }
+            target.Dispose();
+        }
+    }
     private ResourcePermissions? _rights;
     private ResourceFields _fields = new(null, null, null, null);
     private ResourceFields OriginalFields => (_original ?? Row).Fields(Action);
@@ -192,15 +304,22 @@
     private async Task ChangeMainUnitAsync(int? unit)
     {
         if (!Writable || _fields.Unit == unit || _editingUnit) return;
-        if (_extra.Length > 0)
+        if (_extra.Length > 0 || (!Creating && Row.Currency))
         {
-            var names = string.Join(", ", _extra.Select(x => x.Name));
-            var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Основная единица измерения",
+            var warnings = new List<string>();
+            if (!Creating && Row.Currency)
+                warnings.Add(unit == null
+                    ? "Без основной единицы валюта исчезнет из списка валют."
+                    : "Изменится обозначение в списке валют.");
+            if (_extra.Length > 0)
+                warnings.Add($"При сохранении будут удалены дополнительные единицы ({_extra.Length}): {string.Join(", ", _extra.Select(x => x.Name))}.");
+            var source = Row;
+            var decision = await ShowDialogAsync<ConfirmDialog>("Основная единица измерения",
                 new DialogParameters
                 {
-                    [nameof(ConfirmDialog.Message)] = $"При сохранении будут удалены дополнительные единицы ({_extra.Length}): {names}. Продолжить?"
+                    [nameof(ConfirmDialog.Message)] = string.Join(" ", warnings) + " Продолжить?"
                 }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
-            if (await dialog.Result is not { Canceled: false } || !Writable)
+            if (decision is not { Canceled: false } || !Writable || _disposed || Row != source)
             {
                 _unitVersion++;
                 return;
@@ -218,15 +337,15 @@
         var source = _original;
         try
         {
-            var dialog = await Dialogs.ShowExAsync<ExUnit>(item == null ? "Добавление единицы измерения" : "Изменение единицы измерения",
+            var decision = await ShowDialogAsync<ExUnit>(item == null ? "Добавление единицы измерения" : "Изменение единицы измерения",
                 new DialogParameters
                 {
                     [nameof(ExUnit.Units)] = _units.Items,
                     [nameof(ExUnit.MainUnit)] = main,
                     [nameof(ExUnit.Initial)] = item
                 }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, FullWidth = true, MaxWidth = MaxWidth.ExtraSmall });
-            if (await dialog.Result is not { Canceled: false, Data: ExUnit.Result result } ||
-                !Writable || _original != source || _fields.Unit != main) return;
+            if (decision is not { Canceled: false, Data: ExUnit.Result result } ||
+                _disposed || !Writable || _original != source || _fields.Unit != main) return;
             if (item == null && result.Row != null)
                 _extra = [.. _extra, result.Row with { Id = --_nextUnitId }];
             else if (item != null && result.Row == null)
@@ -238,11 +357,14 @@
     }
 
     private string? _editor;
-    private bool _ready, _loadingOptions = true;
+    private bool _ready, _loadingEditor, _loadingOptions = true;
 
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
+        _parentSource = Parents.ForParents(Area?.Scope ?? new(), Creating ? null : Row.Id);
+        _scales = new ResourceScales(Row.Id);
+        if (PersonIds is { Length: > 0 }) _precision.Label = "Общая точность";
         try
         {
             _units.Items = await Details.UnitsAsync();
@@ -257,19 +379,20 @@
     private string _name = "", _latin = "", _scale = "";
     private string? _error;
     private bool _saving, _conflict, _uncertain;
-    private bool Creating => Action is ResourceAction.Child or ResourceAction.Copy;
-    private bool Writable => _ready && !_loadingOptions && Row.Editable && !_saving && !_conflict && !_uncertain;
+    private bool Creating => Action is ResourceAction.New or ResourceAction.Child or ResourceAction.Copy;
+    private bool Writable => !_cancelPending && _people?.Busy != true && _ready && !_loadingOptions && Row.Editable && !_saving && !_conflict && !_uncertain;
     private string Title => Action switch
     {
+        ResourceAction.New => "Новый ресурс",
         ResourceAction.Child => $"Дочерний ресурс для «{Row.Name}»",
         ResourceAction.Copy => $"Копия ресурса «{Row.Name}»",
         _ => Row.Name
     };
-    private string OriginalName => Action == ResourceAction.Child ? "" : (_original ?? Row).Name;
+    private string OriginalName => Action is ResourceAction.New or ResourceAction.Child ? InitialText ?? "" : (_original ?? Row).Name;
     private string OriginalLatin => Action == ResourceAction.Child ? "" : (_original ?? Row).LatinName ?? "";
     private string OriginalScale => (_original ?? Row).Scale?.ToString() ?? "0";
     /// <summary>Изменения относительно сохранённой карточки.</summary>
-    public bool Modified => _conflict || UnitChanges.Modified || _name != OriginalName || _latin != OriginalLatin || _scale != OriginalScale || _fields != OriginalFields || _rights?.Modified == true;
+    public bool Modified => _uncertain || _scales?.Modified == true || _conflict || UnitChanges.Modified || _name != OriginalName || _latin != OriginalLatin || _scale != OriginalScale || _fields != OriginalFields || _rights?.Modified == true;
 
     /// <inheritdoc />
     protected override async Task OnParametersSetAsync()
@@ -280,6 +403,19 @@
             _conflict = true;
             _error = "Ресурс изменён в другом окне. Скопируйте нужные правки и нажмите «Отмена», чтобы загрузить сохранённые данные.";
             return;
+        }
+        if (!Creating && PersonIds is { Length: > 0 })
+        {
+            _loadingOptions = true;
+            var snapshot = Row;
+            try
+            {
+                var links = await Details.PeopleAsync(snapshot.Id);
+                if (snapshot != Row) return;
+                _scales.Load(links.ToArray(), PersonIds);
+            }
+            catch (SqlException) { _ready = false; _error = "Не удалось проверить точность для лица."; }
+            finally { _loadingOptions = false; }
         }
         _savedExtra = [];
         if (Action != ResourceAction.Child && Row.UnitId != null)
@@ -299,6 +435,7 @@
         _editor = Row.ChangedBy == Employee.Id ? Employee.Name : null;
         if (_editor == null && !Creating && Row.ChangedBy is > 0)
         {
+            _loadingEditor = true;
             var id = Row.ChangedBy;
             try
             {
@@ -306,6 +443,7 @@
                 if (Row.ChangedBy == id) _editor = person?.Name;
             }
             catch (SqlException) { /* DbManager */ }
+            finally { _loadingEditor = false; }
         }
     }
 
@@ -314,9 +452,13 @@
         _conflict = false;
         _original = Row;
         _fields = OriginalFields;
+        _scales.Reset();
+        _people = null;
+        _individual.ReadOnly = !Row.Editable;
         _rights = null;
         _rightsKey++;
-        _parentOptions.ReadOnly = !Row.Editable || Restricted || _fields.Parent == null;
+        _parentOptions.ReadOnly = !Row.Editable || !Creating && _fields.Parent == null;
+        _parentOptions.Required = Creating || _fields.Parent.HasValue;
         _unitOptions.ReadOnly = !Row.Editable;
         _extra = _savedExtra;
         _unitVersion++;
@@ -330,14 +472,56 @@
     }
 
     /// <summary>Подтверждение ухода с несохранённой карточки.</summary>
-    public async Task<bool> CanLeaveAsync()
+    public Task<bool> CanLeaveAsync() => ConfirmCancelAsync(false);
+
+    private async Task<bool> ConfirmCancelAsync(bool button)
     {
-        if (_saving) return false;
+        if (_disposed || _cancelPending || _saving || _people?.Busy == true || _editingUnit) return false;
         if (!Modified) return true;
-        var dialog = await Dialogs.ShowExAsync<ConfirmDialog>("Отмена изменений",
-            new DialogParameters { [nameof(ConfirmDialog.Message)] = "Отменить изменения ресурса?" },
-            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
-        return await dialog.Result is { Canceled: false };
+        var source = Row;
+        var revision = (_nameRevision, _scale, _fields, _extra, _rights?.Changes(), _scales.Revision);
+        bool Current() => !_disposed && ReferenceEquals(source, Row) &&
+            revision == (_nameRevision, _scale, _fields, _extra, _rights?.Changes(), _scales.Revision);
+        _cancelPending = true;
+        try
+        {
+            var decision = await ShowDialogAsync<ClayEditorCancelDialog>("Несохранённые изменения",
+                new DialogParameters
+                {
+                    [nameof(ClayEditorCancelDialog.CloseText)] = Embedded && button ? "Отменить правки" : "Закрыть без сохранения",
+                    [nameof(ClayEditorCancelDialog.AllowReset)] = !(_uncertain && Creating),
+                    [nameof(ClayEditorCancelDialog.ResetText)] = Creating ? "Вернуть начальные значения" : "Отменить мои изменения и загрузить из БД"
+                }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+            if (decision is not { Canceled: false, Data: ClayEditorCancelChoice choice } || !Current()) return false;
+            if (choice == ClayEditorCancelChoice.CloseWithoutSaving)
+            {
+                if (!_uncertain || !Embedded || !button) return true;
+            }
+            else if (choice != ClayEditorCancelChoice.ResetAndStay) return false;
+            if (Creating)
+            {
+                Reset();
+                return false;
+            }
+            var fresh = await ResourceNode.ReadCardAsync(Db, source.Id, Area?.Scope);
+            if (!Current()) return false;
+            if (fresh == null)
+            {
+                _error = "Ресурс недоступен. Изменения сохранены в форме.";
+                return false;
+            }
+            var units = fresh.UnitId == null ? [] : (await Details.ExtraAsync(fresh.Id)).ToArray();
+            var people = _scales.Rows == null ? null : (await Details.PeopleAsync(fresh.Id)).ToArray();
+            if (!Current()) return false;
+            if (people != null) _scales.Load(people, PersonIds);
+            _savedExtra = units;
+            _uncertain = false;
+            Reset();
+            await Reloaded.InvokeAsync(fresh);
+            return false;
+        }
+        catch (SqlException) { return false; }
+        finally { _cancelPending = false; }
     }
 
     private async Task ExportAsync()
@@ -354,33 +538,100 @@
 
     private async Task CancelAsync()
     {
-        if (!await CanLeaveAsync()) return;
+        if (!await ConfirmCancelAsync(true)) return;
         Reset();
         if (!Embedded) await Close.InvokeAsync();
     }
 
+    private ClayEditorFocusScope? _focusScope;
+
+    private async Task<DialogResult?> ShowDialogAsync<T>(string title, DialogParameters parameters, DialogOptionsEx options)
+        where T : Microsoft.AspNetCore.Components.ComponentBase
+    {
+        var scope = _focusScope;
+        var request = scope == null ? null : await scope.CaptureDialogReturnAsync();
+        if (_disposed) return null;
+        try
+        {
+            var dialog = await Dialogs.ShowExAsync<T>(title, parameters, options);
+            return await dialog.Result;
+        }
+        finally
+        {
+            if (!_disposed && request is long id && scope != null && scope == _focusScope)
+                await scope.RestoreDialogReturnAsync(id);
+        }
+    }
+
+    private int _nameRevision;
+    private void NameEdited() => _nameRevision++;
+
+    private async Task<bool> CheckDuplicatesAsync()
+    {
+        var input = ResourceNode.ValidateCard(_name, _latin, _scale);
+        if (!Creating && input.Name == Row.Name && input.Latin == (Row.LatinName ?? "")) return true;
+        var area = Area ?? new ResourceQuery(new(), new(false, false, []), "", false);
+        var source = Row;
+        var version = _nameRevision;
+        var fields = (_name, _latin, _scale, _fields, _extra, _rights?.Changes(), _scales.Revision);
+        bool Current() => version == _nameRevision && !_disposed && ReferenceEquals(Row, source) && (Area == null || Area == area) &&
+            fields == (_name, _latin, _scale, _fields, _extra, _rights?.Changes(), _scales.Revision);
+        var matches = await ResourceSearch.DuplicatesAsync(Db, area, Creating ? 0 : Row.Id, input.Name, input.Latin, default);
+        if (!Current()) return false;
+        if (matches.Length == 0) return true;
+        var decision = await ShowDialogAsync<ShowDublicateRes>("Возможные дубликаты ресурсов",
+            new DialogParameters { [nameof(ShowDublicateRes.Matches)] = matches },
+            new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true, CloseOnEscapeKey = true });
+        if (decision is not { Canceled: false, Data: int choice } || !Current()) return false;
+        if (choice == 0) return true;
+        var selected = matches.FirstOrDefault(x => x.Id == choice);
+        var actual = await ResourceSearch.ChoiceAsync(Db, area, choice, default);
+        if (!Current()) return false;
+        if (selected == null || actual == null || selected.Name != actual.Name || selected.LatinName != actual.LatinName || !Existing.HasDelegate)
+            throw new FormatException("Выбранный ресурс изменился или недоступен. Повторите проверку.");
+        _choosingExisting = true;
+        try
+        {
+            StateHasChanged();
+            await Task.Yield();
+            await Existing.InvokeAsync(choice);
+        }
+        finally { _choosingExisting = false; }
+        return false;
+    }
+
     private async Task SaveAsync(bool close)
     {
-        if (_saving) return;
+        if (_saving || _cancelPending || _people?.Busy == true) return;
         if (!Creating && !Modified)
         {
-            if (close) await Close.InvokeAsync();
+            if (close && ReturnOnOk) await Locate.InvokeAsync();
+            else if (close) await Close.InvokeAsync();
             return;
         }
         if (!Writable) return;
         _saving = true;
+        var writing = false;
         _error = null;
         try
         {
             if (_rights?.Modified == true && _fields.Parent != OriginalFields.Parent)
                 throw new FormatException("Сохраните изменения прав отдельно от смены родителя.");
-            if (Restricted && _fields.Parent != OriginalFields.Parent)
-                throw new FormatException("Выбор ограничен заданной веткой дерева.");
-            var result = await Row.SaveCardAsync(Db, Persons, Employee.Id, Action, _name, _latin, _scale, _fields, _rights?.Changes(), UnitChanges);
-            if (Embedded)
+            if ((Creating || OriginalFields.Parent.HasValue) && _fields.Parent is not > 0)
+                throw new FormatException("Укажите родительский ресурс.");
+            var source = Row;
+            var scales = _scales.Changes(Row.Id);
+            if (!await CheckDuplicatesAsync() || _disposed) return;
+            // Дубль проверен для текущего набора полей.
+            writing = true;
+            var result = await Row.SaveCardAsync(Db, Persons, Employee.Id, Action, _name, _latin, _scale, _fields, _rights?.Changes(), UnitChanges, scales, Area?.Scope);
+            if (_disposed || !ReferenceEquals(source, Row)) return;
+            _scales.Accept(scales);
+            if (Embedded || ReferenceEquals(result, Row))
             {
                 _original = result;
                 _fields = OriginalFields;
+                _people = null;
                 _savedExtra = _extra;
                 _rights = null;
                 _rightsKey++;
@@ -388,15 +639,18 @@
                 _latin = OriginalLatin;
                 _scale = OriginalScale;
             }
+            writing = false;
             await Saved.InvokeAsync(result);
             if (close) await Close.InvokeAsync();
         }
         catch (FormatException e) { _error = e.Message; }
-        catch (SqlException)
+        catch (SqlException ex)
         {
-            // До перечитывания нельзя повторять вставку с неизвестным результатом.
-            _uncertain = Creating;
-            if (Creating) _error = "Проверьте дерево перед повторным созданием ресурса.";
+            // Тайм-аут или обрыв во время записи не подтверждает откат.
+            _uncertain = writing && (Creating || ex.Class >= 20 || ex.Number is -2 or 0 or 64 or 233 or 10053 or 10054 or 10060);
+            if (_uncertain) _error = Creating
+                ? "Проверьте дерево перед повторным созданием ресурса."
+                : "Результат сохранения неизвестен. Скопируйте правки и через «Отмена» загрузите данные из БД.";
         }
         finally { _saving = false; }
     }
