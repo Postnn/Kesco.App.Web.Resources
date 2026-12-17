@@ -1,3 +1,4 @@
+using Clayzor.Lib.Web.Controls.Services;
 using Clayzor.Lib.Entities.Resources;
 using Clayzor.Lib.Web.DBSelect.Equipment;
 using Microsoft.AspNetCore.WebUtilities;
@@ -12,7 +13,8 @@ public sealed record ResourceCardEntry(ResourceAction Action, int Source, string
     public static ResourceCardEntry Parse(Uri address, IConfiguration config)
     {
         var scope = ResourceWindowScope.Parse(address);
-        var query = QueryHelpers.ParseQuery(address.Query);
+        var query = ClayPageQuery.Parse(address, "id", "new", "parentId", "copyID", "text", "search",
+            "callbackUrl", "callbackKey", "control", "mvc", "return", "_clayParentRefresh");
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
         var create = Read("new");
         if (create is not (null or "0" or "1")) throw new FormatException("Неверный режим создания ресурса.");

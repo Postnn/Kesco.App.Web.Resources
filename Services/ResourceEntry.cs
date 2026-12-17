@@ -1,5 +1,5 @@
+using Clayzor.Lib.Web.Controls.Services;
 using Clayzor.Lib.Entities.Resources;
-using Microsoft.AspNetCore.WebUtilities;
 using System.Globalization;
 
 namespace Kesco.App.Web.Resources.Services;
@@ -26,7 +26,8 @@ public sealed record ResourceEntry(int Clid, ResourceScope Scope, string Text, i
     /// <summary>Разбирает параметры именно страницы, не язык searchParams сервиса.</summary>
     public static ResourceEntry Parse(Uri address, IConfiguration config)
     {
-        var query = QueryHelpers.ParseQuery(address.Query);
+        var query = ClayPageQuery.Parse(address, "clid", "resID", "ResourceHowSearch", "requestId", "returnOrigin",
+            "returnAck", "mvc", "callbackUrl", "callbackKey", "control", "return", "buh1s", "search");
         var (scope, orgs) = Clayzor.Lib.Web.DBSelect.Equipment.ResourceWindowScope.Parse(address);
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
         if (!int.TryParse(Read("clid") ?? "0", NumberStyles.None, CultureInfo.InvariantCulture, out var clid))
@@ -52,8 +53,7 @@ public sealed record ResourceEntry(int Clid, ResourceScope Scope, string Text, i
         {
             var origin = Read("returnOrigin");
             if (!Guid.TryParseExact(request, "N", out _) ||
-                !(origin == address.GetLeftPart(UriPartial.Authority) ||
-                  config.GetSection("Resources:ReturnOrigins").GetChildren().Any(x => origin != null && x.Value == origin)))
+                !ClayReturnOrigins.Allows(address, origin, ClayReturnOrigins.For(config, "Resources")))
                 throw new FormatException("Не подтверждён адрес вызывающего окна.");
         }
         if (result == ResourceReturn.Mvc && (Read("mvc") is not (null or "1" or "4") ||
