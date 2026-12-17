@@ -4,8 +4,12 @@
 
 @if (Row.Editable)
 {
-    <ClaySelect @key="_revision" TItem="ResourceKind" TValue="int?" DataSource="_available" Options="_options"
-                ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" ValueChanged="AddAsync" />
+    <div class="resource-type-picker">
+        <ClaySelect @key="_revision" TItem="ResourceKind" TValue="int?" DataSource="_available" Options="_options"
+                    ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => $"{x.Name} — {x.Category}")" @bind-Value="_pending" />
+        <ClayToolbarButton Options="_assign" OnClick="AssignAsync" Disabled="@(_busy || _pending == null)" />
+    </div>
+    <MudText Typo="Typo.caption" Class="mb-2">Назначение и удаление типа сохраняются сразу. Отмена карточки их не отменяет.</MudText>
 }
 @if (_error != null) { <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert> }
 <ClayGrid TEntity="ResourceKind" Items="_types" Options="_grid">
@@ -36,6 +40,8 @@
     private readonly ClayGridOptions _grid = new() { Id = "resource-types", AutoHeight = true, ShowToolbar = false, ShowPagination = false, ShowAddButton = false };
     private ResourceKind[] _types = [];
     private bool _busy;
+    private int? _pending;
+    private readonly ClayToolbarButtonOptions _assign = new() { Text = "Назначить", Icon = Icons.Material.Filled.Add };
     private int _revision;
     private string? _error;
 
@@ -52,16 +58,19 @@
         var own = rows.Where(x => x.Direct).ToArray();
         _types = [.. own, .. rows.Where(x => x.Inherited && !x.Direct && !own.Any(y => y.CategoryId == x.CategoryId))];
         _available.Items = rows.Where(x => !x.Direct && !x.Inherited && own.All(y => y.CategoryId == x.CategoryId)).ToArray();
+        _pending = null;
+        if (own.Select(x => x.CategoryId).Distinct().Count() > 1)
+            _error = "Ресурсу назначены типы разных категорий. Уточните категорию перед добавлением.";
         _revision++;
     }
 
-    private Task AddAsync(int? id) => _available.Items.FirstOrDefault(x => x.Id == id) is { } type
+    private Task AssignAsync() => _available.Items.FirstOrDefault(x => x.Id == _pending) is { } type
         ? ChangeAsync(type, true) : Task.CompletedTask;
 
     private async Task ChangeAsync(ResourceKind type, bool add)
     {
         if (_busy || !Row.Editable) return;
-        _busy = true;
+        _busy = _options.Disabled = true;
         _error = null;
         try
         {
@@ -72,10 +81,18 @@
                     new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
                 if (await confirm.Result is not { Canceled: false }) return;
             }
-            if (!await Details.ChangeTypeAsync(Row, type, add)) _error = "Связь уже изменилась или недостаточно прав.";
+            var changed = await Details.ChangeTypeAsync(Row, type, add);
             await ReadAsync();
+            if (!changed || _types.Any(x => x.Id == type.Id && x.Direct) != add)
+                _error = "Изменение не подтверждено. Проверьте текущие назначения и права.";
+        }
+        catch (SqlException e) when (e.Number == 50000 && e.Procedure.EndsWith("tРесурсыТипыРесурсов_InsUpdDel", StringComparison.OrdinalIgnoreCase)
+                                    && e.Message.Contains("нет прав", StringComparison.OrdinalIgnoreCase))
+        {
+            // Полные сведения SQL уже показаны через ClayErrorBar. Право проверяет триггер на сервере Справочников.
+            _error = "Для изменения типов нужна роль «Администратор типов ресурсов» (№ 15) на сервере Справочников.";
         }
         catch (SqlException) { /* DbManager */ }
-        finally { _busy = false; }
+        finally { _busy = _options.Disabled = false; }
     }
 }

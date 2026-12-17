@@ -1,36 +1,66 @@
 @using Clayzor.Lib.Entities.Inventory
+@using Clayzor.Lib.DALC
 @using Microsoft.Data.SqlClient
 @inject ResourceDetails Details
+@inject IConfiguration Config
+@inject DbManager Db
+@implements IDisposable
 
-@if (_error != null) { <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert> }
-@if (_rows is { Length: 0 })
+@if (_error != null)
+{
+    <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert>
+}
+@if (State.Rows == null && _error == null)
+{
+    <MudProgressLinear Indeterminate="true" aria-label="Загрузка лиц" />
+}
+else if (State.Rows is { Length: 0 })
 {
     <MudText Align="Align.Center">Данный ресурс не используется ни одним лицом</MudText>
 }
-else if (_rows != null)
+else if (State.Rows is { } rows)
 {
-    <ClayGrid TEntity="ResourceUsage" Items="_rows" Options="_grid">
+    @if (Row.Editable)
+    {
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <ClayToolbarButton Options="_batch" OnClick="@(() => ApplyAsync(null))" Disabled="@(_busy || !State.Modified)" />
+            <MudText Typo="Typo.caption">Изменения точности сохраняются отдельно от данных ресурса.</MudText>
+        </div>
+    }
+    <ClayGrid TEntity="ResourceUsage" Items="@rows.Skip((_page - 1) * _grid.PageSize).Take(_grid.PageSize)" Options="_grid"
+              TotalCount="rows.Length" PageNumber="_page" OnQueryChanged="ChangePage">
         <ColumnDefs>
             <ClayColumnDef ColumnId="1" SqlName="Name" DisplayName="Лицо" />
             <ClayColumnDef ColumnId="2" SqlName="Scale" DisplayName="Точность" />
         </ColumnDefs>
         <Columns>
-            <ClayColumn TEntity="ResourceUsage" ColumnId="1" TextSelector="@(r => r.Name)" />
+            <ClayColumn TEntity="ResourceUsage" ColumnId="1">
+                <CellTemplate>
+                    @if (Link(context.Item.PersonId) is string url)
+                    {
+                        <a href="@url" target="_blank" rel="noopener">@context.Item.Name</a>
+                    }
+                    else { @context.Item.Name }
+                </CellTemplate>
+            </ClayColumn>
             <ClayColumn TEntity="ResourceUsage" ColumnId="2">
                 <CellTemplate>
-                    <div class="d-flex align-center gap-2">
-                        @if (_selected == context.Item.Id)
+                    @{ var item = context.Item; }
+                    <div class="d-flex align-center gap-2" @key="item.Id">
+                        @if (_editing.Contains(item.Id) || State.Editing(item.Id))
                         {
-                            <ClayTextBox @bind-Value="_text" Options="_precision" />
-                            <ClayButton Icon="@Icons.Material.Filled.Check" Text="Применить" Disabled="_busy" OnClick="@(() => ApplyAsync(context.Item))" />
-                            <ClayButton Icon="@Icons.Material.Filled.Close" Text="Отмена" Disabled="_busy" OnClick="@(() => _selected = null)" />
+                            <div style="width:4rem">
+                                <ClayTextBox Value="@State.Text(item)" ValueChanged="@(x => EditAsync(item, x))" Options="_precision" />
+                            </div>
+                            <ClayButton Icon="@Icons.Material.Filled.Check" Text="Применить" Disabled="_busy" OnClick="@(() => ApplyAsync(item.Id))" />
+                            <ClayButton Icon="@Icons.Material.Filled.Close" Text="Отмена" Disabled="_busy" OnClick="@(() => CancelAsync(item))" />
                         }
                         else
                         {
-                            @context.Item.Scale
+                            @(item.Scale?.ToString() ?? $"{Row.Scale} (общая)")
                             @if (Row.Editable)
                             {
-                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить точность" Disabled="_busy" OnClick="@(() => Edit(context.Item))" />
+                                <ClayButton Icon="@Icons.Material.Filled.Edit" Text="Изменить точность" Disabled="_busy" OnClick="@(() => _editing.Add(item.Id))" />
                             }
                         }
                     </div>
@@ -45,48 +75,94 @@ else if (_rows != null)
     [Parameter, EditorRequired] public ResourceNode Row { get; set; } = null!;
     /// <summary>Сотрудник, изменяющий точность.</summary>
     [Parameter, EditorRequired] public Employee Employee { get; set; } = null!;
-    private readonly ClayGridOptions _grid = new() { Id = "resource-people", AutoHeight = true, PageSize = 10, ShowToolbar = false, ShowAddButton = false };
-    private readonly ClayTextBoxOptions _precision = new() { MaxLength = 2 };
-    private ResourceUsage[]? _rows;
-    private bool _busy;
-    private int? _selected;
-    private string? _text, _error;
+    /// <summary>Общий для вкладок снимок текущего окна.</summary>
+    [Parameter, EditorRequired] public ResourceScales State { get; set; } = null!;
+    /// <summary>Пересчёт доступности применения в родителе.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+    /// <summary>Уведомление исходной карточки после изменения связей.</summary>
+    [Parameter] public EventCallback Saved { get; set; }
+    private readonly ClayGridOptions _grid = new() { Id = "resource-people", AutoHeight = true, PageSize = 10, AllowSorting = false, ShowToolbar = false, ShowAddButton = false };
+    private readonly ClayTextBoxOptions _precision = new() { MaxLength = 1 };
+    private readonly ClayToolbarButtonOptions _batch = new() { Text = "Применить изменения точности", Icon = Icons.Material.Filled.Save };
+    private readonly HashSet<int> _editing = [];
+    private int _page = 1;
+
+    private void ChangePage(ClayDataQuery query)
+    {
+        if (query.PageSize is < 1 or > 999 || State.Rows == null) return;
+        _grid.PageSize = query.PageSize;
+        var last = Math.Max(1, (State.Rows.Length + query.PageSize - 1) / query.PageSize);
+        _page = Math.Clamp(query.PageNumber, 1, last);
+    }
+
+    private bool _busy, _disposed;
+
+    /// <inheritdoc />
+    public void Dispose() => _disposed = true;
+    private string? _error;
+
+    /// <summary>Сохранение списка без изменения основной карточки.</summary>
+    public async Task<bool> ApplyAsync(int? only)
+    {
+        if (_disposed || _busy || !Row.Editable) return false;
+        var source = Row;
+        var state = State;
+        var actor = Employee.Id;
+        bool Current() => !_disposed && ReferenceEquals(Row, source) && ReferenceEquals(state, State) && Employee.Id == actor;
+        _busy = _precision.Disabled = true;
+        _error = null;
+        try
+        {
+            await Changed.InvokeAsync();
+            if (!Current()) return false;
+            var changes = state.Changes(source.Id, only);
+            if (changes != null)
+            {
+                await source.SaveLinksAsync(Db, actor, null, changes);
+                if (!Current()) return false;
+                state.Accept(changes);
+                await Saved.InvokeAsync();
+                if (!Current()) return false;
+            }
+            if (only is int id) _editing.Remove(id);
+            else _editing.Clear();
+            return true;
+        }
+        catch (FormatException e) { if (Current()) _error = e.Message; }
+        catch (SqlException) { /* DbManager */ }
+        finally
+        {
+            _busy = _precision.Disabled = false;
+            if (Current()) await Changed.InvokeAsync();
+        }
+        return false;
+    }
+
+    /// <summary>Служит для блокировки одновременного сохранения общей карточки.</summary>
+    public bool Busy => _busy;
+
+    private string? Link(int id) =>
+        Uri.TryCreate(Config["URI_person_form"], UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
+            ? Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(url.AbsoluteUri, "id", id.ToString()) : null;
 
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
-        try { _rows = (await Details.PeopleAsync(Row.Id)).ToArray(); }
-        catch (SqlException) { /* DbManager */ }
+        if (State.Rows != null) return;
+        try { State.Load((await Details.PeopleAsync(Row.Id)).ToArray(), null); }
+        catch (SqlException) { _error = "Не удалось загрузить список лиц."; }
     }
 
-    private void Edit(ResourceUsage item)
+    private Task EditAsync(ResourceUsage item, string? value)
     {
-        _selected = item.Id;
-        _text = item.Scale?.ToString();
-        _error = null;
+        State.Edit(item, value);
+        return Changed.InvokeAsync();
     }
 
-    private async Task ApplyAsync(ResourceUsage item)
+    private Task CancelAsync(ResourceUsage item)
     {
-        if (_busy || _selected != item.Id) return;
-        if (!int.TryParse(_text, out var scale) || scale is < 0 or > 8)
-        {
-            _error = "Укажите точность от 0 до 8.";
-            return;
-        }
-        _busy = true;
+        _editing.Remove(item.Id);
         _error = null;
-        try
-        {
-            if (item.Scale != scale && !await Details.ChangeScaleAsync(Row, item, Employee.Id, scale))
-            {
-                _error = "Связь уже изменена или недостаточно прав.";
-                return;
-            }
-            _selected = null;
-            _rows = (await Details.PeopleAsync(Row.Id)).ToArray();
-        }
-        catch (SqlException) { /* DbManager */ }
-        finally { _busy = false; }
+        return EditAsync(item, item.Scale?.ToString());
     }
 }

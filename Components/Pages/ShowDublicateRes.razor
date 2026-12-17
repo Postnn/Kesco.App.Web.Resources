@@ -1,0 +1,46 @@
+<MudDialog>
+    <DialogContent>
+        <MudText Class="mb-2">Проверьте найденные ресурсы. «Это оно» выбирает существующий ресурс без сохранения текущих изменений.</MudText>
+        <ClayGrid TEntity="ResourceDuplicate" Items="Matches" Options="_grid">
+            <ColumnDefs>
+                <ClayColumnDef ColumnId="1" SqlName="Id" DisplayName="Код" />
+                <ClayColumnDef ColumnId="2" SqlName="Name" DisplayName="Наименование русское" />
+                <ClayColumnDef ColumnId="3" SqlName="LatinName" DisplayName="Наименование международное" />
+                <ClayColumnDef ColumnId="4" SqlName="Distance" DisplayName="Совпадение" />
+                <ClayColumnDef ColumnId="5" SqlName="Choice" DisplayName="Выбор" />
+            </ColumnDefs>
+            <Columns>
+                <ClayColumn TEntity="ResourceDuplicate" ColumnId="1" TextSelector="@(x => x.Id.ToString())" />
+                <ClayColumn TEntity="ResourceDuplicate" ColumnId="2" TextSelector="@(x => x.Name)" />
+                <ClayColumn TEntity="ResourceDuplicate" ColumnId="3" TextSelector="@(x => x.LatinName)" />
+                <ClayColumn TEntity="ResourceDuplicate" ColumnId="4" TextSelector="@(x => x.Distance == 0 ? "Точное" : "Похожее")" />
+                <ClayColumn TEntity="ResourceDuplicate" ColumnId="5">
+                    <CellTemplate>
+                        <ClayToolbarButton Options="_choose" OnClick="@(() => Finish(context.Item.Id))" />
+                    </CellTemplate>
+                </ClayColumn>
+            </Columns>
+        </ClayGrid>
+    </DialogContent>
+    <DialogActions>
+        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+        <ClayToolbarButton Options="_save" OnClick="@(() => Finish(0))" />
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    /// <summary>Совпадения из области текущего окна.</summary>
+    [Parameter, EditorRequired] public ResourceDuplicate[] Matches { get; set; } = [];
+    private readonly ClayGridOptions _grid = new() { Id = "resource-duplicates", ShowToolbar = false, ShowAddButton = false, ShowPagination = false, AutoHeight = true };
+    private readonly ClayToolbarButtonOptions _choose = new() { Text = "Это оно", Icon = Icons.Material.Filled.ArrowBack };
+    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Продолжить редактирование" };
+    private readonly ClayToolbarButtonOptions _save = new() { Text = "Ресурса нет в списке", Icon = Icons.Material.Filled.Check };
+    private bool _finished;
+    private void Finish(int id)
+    {
+        if (_finished) return;
+        _finished = true;
+        Dialog.Close(DialogResult.Ok(id));
+    }
+}

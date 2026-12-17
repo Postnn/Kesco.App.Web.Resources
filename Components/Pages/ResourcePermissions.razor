@@ -9,6 +9,10 @@
     <ClaySelect @key="_revision" TItem="ResourceOption" TValue="int?" DataSource="_employees" Options="_lookup"
                 ValueSelector="@(x => (int?)x.Id)" TextSelector="@(x => x.Name)" ValueChanged="AddAsync" />
 }
+@if (_notice != null)
+{
+    <MudAlert Severity="Severity.Info" ShowCloseIcon="true" CloseIconClicked="@(() => _notice = null)">@_notice</MudAlert>
+}
 @if (_missing && !_warningClosed)
 {
     <MudAlert Severity="Severity.Warning" ShowCloseIcon="true" CloseIconClicked="@(() => _warningClosed = true)">Ресурс больше недоступен. Обновите дерево.</MudAlert>
@@ -33,9 +37,14 @@
                 </CellTemplate>
             </ClayColumn>
             <ClayColumn TEntity="ResourceGrant" ColumnId="1" TextSelector="@(row => row.Name)" />
-            <ClayColumn TEntity="ResourceGrant" ColumnId="4" TextSelector="@(row => string.Concat(row.Editor, " ", row.Edited?.ToString("dd.MM.yyyy HH:mm:ss")))" />
+            <ClayColumn TEntity="ResourceGrant" ColumnId="4">
+                <CellTemplate>
+                    @context.Item.Editor
+                    @if (context.Item.Edited is DateTime stamp) { <ClayLocalTime Value="stamp" /> }
+                </CellTemplate>
+            </ClayColumn>
             <ClayColumn TEntity="ResourceGrant" ColumnId="2">
-                <CellTemplate><ClayCheckbox ReadOnly="@(_rights?.CanEdit(context.Item.EmployeeId) != true || context.Item.Inherited && context.Item.Admin)"
+                <CellTemplate><ClayCheckbox ReadOnly="@(_rights?.CanEdit(context.Item.EmployeeId) != true || context.Item.Inherited || _rights.InheritsAdmin(context.Item.EmployeeId))"
                         State="context.Item.Admin" StateChanged="@(x => EditAsync(context.Item, x == true))" /></CellTemplate>
             </ClayColumn>
             <ClayColumn TEntity="ResourceGrant" ColumnId="3">
@@ -50,6 +59,8 @@
     [Inject(Key = "DS_person")] private DbManager PersonsDb { get; set; } = null!;
     /// <summary>Ресурс из текущей выдачи дерева.</summary>
     [Parameter, EditorRequired] public int ResourceId { get; set; }
+    /// <summary>Родитель для сверки происхождения прав.</summary>
+    [Parameter] public int? ParentId { get; set; }
     /// <summary>Текущий сотрудник формы поиска.</summary>
     [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = null!;
     private readonly CancellationTokenSource _lifetime = new();
@@ -67,6 +78,7 @@
     private IReadOnlyList<ResourceGrant> _rows = [];
     private readonly ClaySelectOptions _lookup = new() { Label = "Добавить сотрудника", LabelPlacement = ClayLabelPlacement.Left };
     private int _revision;
+    private string? _notice;
 
     /// <inheritdoc />
     protected override Task OnParametersSetAsync() => Active && _access == null && !_missing && !_busy ? ReadAsync() : Task.CompletedTask;
@@ -75,11 +87,35 @@
     {
         if (_rights == null || _employees == null || id is not > 0) return;
         _revision++;
-        if (_rows.Any(x => x.EmployeeId == id) || !_rights.CanEdit(id.Value)) return;
+        _notice = null;
+        if (id == CurrentUser.Id)
+        {
+            _notice = "Нельзя менять собственные права.";
+            return;
+        }
+        if (_rows.FirstOrDefault(x => x.EmployeeId == id) is { } existing)
+        {
+            _notice = existing.Inherited
+                ? $"Сотрудник «{existing.Name}» уже получил право от родительского ресурса."
+                : $"Сотрудник «{existing.Name}» уже есть в списке.";
+            return;
+        }
+        if (!_rights.CanEdit(id.Value))
+        {
+            _notice = "Недостаточно прав для добавления сотрудника.";
+            return;
+        }
         try
         {
-            if (await _employees.GetByIdAsync(id, _lifetime.Token) is not { } person) return;
+            if (await _employees.GetByIdAsync(id, _lifetime.Token) is not { } person)
+            {
+                _notice = "Сотрудник недоступен. Повторите выбор.";
+                return;
+            }
             _rights.Set(person.Id, person.Name, false);
+            _notice = _rights.Direct(person.Id)
+                ? $"Сотрудник «{person.Name}» добавлен. Для сохранения нажмите «Применить»."
+                : $"Сотрудник «{person.Name}» уже получил право от родительского ресурса.";
             _rows = _rights.Rows();
             await Changed.InvokeAsync();
         }
@@ -88,7 +124,7 @@
 
     private async Task EditAsync(ResourceGrant row, bool? admin)
     {
-        if (_rights?.CanEdit(row.EmployeeId) != true) return;
+        if (_rights?.CanEdit(row.EmployeeId) != true || !_rights.Direct(row.EmployeeId)) return;
         var message = admin switch
         {
             null => $"Отозвать прямое право сотрудника «{row.Name}»?",
@@ -99,6 +135,7 @@
             new DialogParameters { [nameof(ConfirmDialog.Message)] = message },
             new DialogOptionsEx { DragMode = MudDialogDragMode.Simple });
         if (await dialog.Result is not { Canceled: false }) return;
+        _notice = null;
         _rights.Set(row.EmployeeId, row.Name, admin);
         _rows = _rights.Rows();
         await Changed.InvokeAsync();
@@ -127,7 +164,8 @@
             _rows = access?.Grants ?? [];
             if (access is { Editable: true, Adminable: true, MenuAccess: true })
             {
-                _rights = await ResourceRights.ReadAsync(ResourcesDb, ResourceId, CurrentUser.Id, access.Grants);
+                _rights = await ResourceRights.ReadAsync(ResourcesDb, ResourceId, CurrentUser.Id, access.Grants, token, ParentId, UsersDb);
+                _rows = _rights.Rows();
                 _employees = new ResourceEmployees(UsersDb);
             }
         }

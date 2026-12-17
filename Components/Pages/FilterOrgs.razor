@@ -44,8 +44,8 @@
     <DialogActions>
         <ClayToolbarButton Options="_clear" Disabled="@(_busy || _error != null)" OnClick="ClearAsync" />
         <MudSpacer />
-        <ClayToolbarButton Options="_ok" Disabled="@(_busy || _error != null)" OnClick="Accept" />
         <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
+        <ClayToolbarButton Options="_ok" Disabled="@(_busy || _error != null)" OnClick="Accept" />
     </DialogActions>
 </MudDialog>
 

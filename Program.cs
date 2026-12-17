@@ -7,6 +7,9 @@ using Clayzor.Lib.Web.Controls.Services;
 using Clayzor.Lib.Web.Controls.Themes;
 using Clayzor.Lib.Web.Settings;
 using Kesco.App.Web.Resources.Components;
+using Kesco.App.Web.Resources.Services;
+using SoapCore;
+using System.ServiceModel.Channels;
 using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Components.Authorization;
 using MudBlazor.Extensions;
@@ -40,6 +43,8 @@ builder.Services.AddTransient(scope => new Clayzor.Lib.Web.DBSelect.Equipment.Re
 builder.Services.AddScoped<Clayzor.Lib.Entities.Resources.ResourceDetails>();
 builder.Services.AddScoped(scope => new Clayzor.Lib.Web.DBSelect.Employees.EmployeeSelectDataSource(
     scope.GetRequiredKeyedService<DbManager>("DS_user")));
+builder.Services.AddSoapCore();
+builder.Services.AddScoped<IResourceSoapService, ResourceSoapService>();
 builder.Services.AddClayEntityPresence();
 builder.Services.AddScoped<ClayDbReconnectService>();
 builder.Services.AddScoped<ClayFormWindowService>();
@@ -89,5 +94,18 @@ app.UseAuthorization();
 if (draftSettings.Enabled)
     DraftKeyEndpoint.Map(app);
 app.MapClayDialogResult();
+((IEndpointRouteBuilder)app).UseSoapEndpoint<IResourceSoapService>(options =>
+{
+    options.Path = "/srv.asmx";
+    options.UseLegacyWsdlNaming = true;
+    options.SoapSerializer = SoapSerializer.XmlSerializer;
+    options.EncoderOptions =
+    [
+        new SoapEncoderOptions { BindingName = "srvSoap", PortName = "srvSoap", MessageVersion = MessageVersion.Soap11 },
+        new SoapEncoderOptions { BindingName = "srvSoap12", PortName = "srvSoap12", MessageVersion = MessageVersion.CreateVersion(System.ServiceModel.EnvelopeVersion.Soap12, AddressingVersion.None) }
+    ];
+    options.HttpPostEnabled = false;
+    options.HttpsPostEnabled = false;
+});
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 app.Run();
