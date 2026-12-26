@@ -14,10 +14,10 @@ window.resourceCard = {
         }
         url.searchParams.set("id", String(id));
         history.replaceState(history.state, "", url);
-        if (!registration) {
-            if (window.opener) window.returnValue = id;
-            return true;
-        }
+        return this.notifyTree(registration);
+    },
+    async notifyTree(registration = new URL(location.href).searchParams.get("_clayParentRefresh")) {
+        if (!registration) return true;
         try {
             return !!(await window.opener?.clayFormWindow?.refreshOpenedChild(window, registration));
         } catch {

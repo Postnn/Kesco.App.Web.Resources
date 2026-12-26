@@ -77,13 +77,52 @@
     private ResourceEmployees? _employees;
     private IReadOnlyList<ResourceGrant> _rows = [];
     private readonly ClaySelectOptions _lookup = new() { Label = "Добавить сотрудника", LabelPlacement = ClayLabelPlacement.Left };
+    /// <summary>Полный набор для одной версии самостоятельного редактора.</summary>
+    public sealed record Snapshot(ResourceAccess Access, ResourceRights? Rights);
+    /// <summary>Данные, прочитанные до замены редактора.</summary>
+    [Parameter] public Snapshot? Initial { get; set; }
+    /// <summary>Родитель отправляет снимок прав.</summary>
+    [Parameter] public bool Locked { get; set; }
+    internal int EditRevision { get; private set; }
+    internal bool Pending { get; private set; }
     private int _revision;
     private string? _notice;
 
     /// <inheritdoc />
-    protected override Task OnParametersSetAsync() => Active && _access == null && !_missing && !_busy ? ReadAsync() : Task.CompletedTask;
+    protected override Task OnParametersSetAsync()
+    {
+        if (_access == null && Initial != null) Accept(Initial);
+        return Active && _access == null && !_missing && !_busy ? ReadAsync() : Task.CompletedTask;
+    }
+
+    internal static async Task<Snapshot?> FetchAsync(DbManager resources, DbManager persons, DbManager users,
+        Employee actor, int id, int? parent, CancellationToken token)
+    {
+        var access = await ResourceAccess.ReadAsync(resources, persons, actor, id, token);
+        if (access == null) return null;
+        var rights = access is { Editable:true, Adminable:true, MenuAccess:true }
+            ? await ResourceRights.ReadAsync(resources,id,actor.Id,access.Grants,token,parent,users) : null;
+        return new(access, rights);
+    }
+
+    private void Accept(Snapshot snapshot)
+    {
+        _access = snapshot.Access;
+        _rights = snapshot.Rights;
+        _rows = _rights?.Rows() ?? _access.Grants;
+        _employees = _rights == null ? null : new ResourceEmployees(UsersDb);
+    }
 
     private async Task AddAsync(int? id)
+    {
+        if (Locked || Pending || _lifetime.IsCancellationRequested) return;
+        Pending = true;
+        EditRevision++;
+        try { await AddAsyncCore(id); }
+        finally { Pending=false; EditRevision++; }
+    }
+
+    private async Task AddAsyncCore(int? id)
     {
         if (_rights == null || _employees == null || id is not > 0) return;
         _revision++;
@@ -124,6 +163,15 @@
 
     private async Task EditAsync(ResourceGrant row, bool? admin)
     {
+        if (Locked || Pending || _lifetime.IsCancellationRequested) return;
+        Pending = true;
+        EditRevision++;
+        try { await EditAsyncCore(row,admin); }
+        finally { Pending=false; EditRevision++; }
+    }
+
+    private async Task EditAsyncCore(ResourceGrant row, bool? admin)
+    {
         if (_rights?.CanEdit(row.EmployeeId) != true || !_rights.Direct(row.EmployeeId)) return;
         var message = admin switch
         {
@@ -157,17 +205,10 @@
         var token = _lifetime.Token;
         try
         {
-            var access = await ResourceAccess.ReadAsync(ResourcesDb, PersonsDb, CurrentUser, ResourceId, token);
+            var snapshot = await FetchAsync(ResourcesDb,PersonsDb,UsersDb,CurrentUser,ResourceId,ParentId,token);
             if (token.IsCancellationRequested) return;
-            _access = access;
-            _missing = access == null;
-            _rows = access?.Grants ?? [];
-            if (access is { Editable: true, Adminable: true, MenuAccess: true })
-            {
-                _rights = await ResourceRights.ReadAsync(ResourcesDb, ResourceId, CurrentUser.Id, access.Grants, token, ParentId, UsersDb);
-                _rows = _rights.Rows();
-                _employees = new ResourceEmployees(UsersDb);
-            }
+            _missing = snapshot == null;
+            if (snapshot != null) Accept(snapshot);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Microsoft.Data.SqlClient.SqlException) { /* Контекст сохранён DbManager для ClayErrorBar. */ }

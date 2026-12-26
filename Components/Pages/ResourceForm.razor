@@ -175,24 +175,31 @@ else if (_row != null && _employee != null)
         if (await JS.InvokeAsync<bool>("resourceCard.returnLegacy", id, true))
             return;
         var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
-            { ["id"] = id, ["parentId"] = null, ["copyID"] = null, ["new"] = null });
+            { ["id"] = id, ["parentId"] = null, ["copyID"] = null, ["new"] = null, ["text"] = null });
         Navigation.NavigateTo(url, forceLoad: true, replace: true);
     }
 
     private async Task AppliedAsync(ResourceNode saved)
     {
+        var address = Navigation.Uri;
+        var generation = _generation;
         var created = _action != ResourceAction.Open;
         _row = saved;
         _action = ResourceAction.Open;
         if (created)
         {
             var url = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
-                { ["id"] = saved.Id, ["parentId"] = null, ["copyID"] = null, ["new"] = null });
+                { ["id"] = saved.Id, ["parentId"] = null, ["copyID"] = null, ["new"] = null, ["text"] = null });
             Navigation.NavigateTo(url, replace: true);
         }
-        else await OnParametersSetAsync();
-        var generation = _generation;
-        if (!await JS.InvokeAsync<bool>("resourceCard.saved", saved.Id) && generation == _generation)
+        else
+        {
+            generation++;
+            await OnParametersSetAsync();
+            if (generation != _generation || Navigation.Uri != address || _row?.Id != saved.Id) return;
+        }
+        var registration = QueryHelpers.ParseQuery(new Uri(address).Query)["_clayParentRefresh"].ToString();
+        if (!await JS.InvokeAsync<bool>("resourceCard.notifyTree", registration) && generation == _generation)
             _error = "Ресурс сохранён. Не удалось обновить родительское дерево.";
     }
 
