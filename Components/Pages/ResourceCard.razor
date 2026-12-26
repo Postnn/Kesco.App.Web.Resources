@@ -1,3 +1,4 @@
+@using Clayzor.Lib.Web.Controls.Components.Form
 @using Clayzor.Lib.DALC
 @using Clayzor.Lib.Entities.Inventory
 @using Microsoft.Data.SqlClient
@@ -17,32 +18,33 @@
 <ClayEntityForm Changed="@(!Creating ? new ClayChangeInfo(Row.ChangedBy, _editor, Row.ChangedAt) : null)"
                 Loading="@(_saving || _loadingOptions)" LoadingText="@(_saving ? "Сохранение ресурса…" : "Загрузка карточки ресурса…")">
     <Toolbar>
-        <ClayToolbar>
-            @if (!Embedded)
-            {
-                @if (!Creating && Locate.HasDelegate)
+        <ClayEditorToolbar Modified="@(Modified)" SaveBlocked="@(!Writable || _saving || _cancelPending || _people?.Busy == true)"
+            OnCommit="SaveAsync" OnReload="ReloadCardAsync" OnRefreshNotifications="StateHasChanged"
+            OnEditorCancel="CancelAsync"
+            Embedded="Embedded" IsNew="Creating">
+            <BeforeOk>
+                @if (!Embedded && !Creating && Locate.HasDelegate)
+                    {
+                        <ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Показать в справочнике ресурсов"
+                                    Disabled="@(_saving || Modified)" OnClick="Locate" />
+                    }
+            </BeforeOk>
+            <BeforeRefresh>
+                @if (!Embedded && !Creating && Row.Editable)
                 {
-                    <ClayButton Icon="@Icons.Material.Filled.ArrowBack" Text="Показать в справочнике ресурсов"
-                                Disabled="@(_saving || Modified)" OnClick="Locate" />
+                    <ClayToolbarButton Options="_child" Disabled="@(_saving || Modified)" OnClick="@(() => Command.InvokeAsync(ResourceAction.Child))" />
+                    @if (Row.Parent is > 0)
+                    {
+                        <ClayToolbarButton Options="_delete" Disabled="@(_saving || Modified)" OnClick="@(() => Command.InvokeAsync(ResourceAction.Delete))" />
+                        <ClayToolbarButton Options="_copy" Disabled="@(_saving || Modified)" OnClick="@(() => Command.InvokeAsync(ResourceAction.Copy))" />
+                    }
                 }
-                <ClayToolbarButton Options="_ok" Disabled="@(_saving || (Creating && !Writable))" OnClick="@(() => SaveAsync(true))" />
-            }
-            <ClayToolbarButton Options="_apply" Disabled="@(!Writable || !Modified || _saving)" OnClick="@(() => SaveAsync(false))" />
-            @if (!Embedded && !Creating && Row.Editable)
-            {
-                <ClayToolbarButton Options="_child" Disabled="@(_saving || Modified)" OnClick="@(() => Command.InvokeAsync(ResourceAction.Child))" />
-                @if (Row.Parent is > 0)
+                @if (!Creating && ResourceAccess.HasAccountingRole(Employee))
                 {
-                    <ClayToolbarButton Options="_delete" Disabled="@(_saving || Modified)" OnClick="@(() => Command.InvokeAsync(ResourceAction.Delete))" />
-                    <ClayToolbarButton Options="_copy" Disabled="@(_saving || Modified)" OnClick="@(() => Command.InvokeAsync(ResourceAction.Copy))" />
+                    <ClayToolbarButton Options="_export" Disabled="@(_saving || Modified)" OnClick="ExportAsync" />
                 }
-            }
-            @if (!Creating && ResourceAccess.HasAccountingRole(Employee))
-            {
-                <ClayToolbarButton Options="_export" Disabled="@(_saving || Modified)" OnClick="ExportAsync" />
-            }
-            <ClayToolbarButton Options="_reset" Disabled="@(_saving || (Embedded && !Modified))" OnClick="CancelAsync" />
-        </ClayToolbar>
+            </BeforeRefresh>
+        </ClayEditorToolbar>
     </Toolbar>
     <ChildContent>
         @if (_error != null)
@@ -186,6 +188,8 @@
     [Parameter] public EventCallback<int> Existing { get; set; }
     /// <summary>Передача сохранённой записи владельцу формы.</summary>
     [Parameter] public EventCallback<ResourceNode> Saved { get; set; }
+    /// <summary>Принять сохранённую карточку без возврата в окно выбора.</summary>
+    [Parameter] public EventCallback<ResourceNode> Applied { get; set; }
     /// <summary>Принятый снимок после перечитывания без подтверждения сохранения.</summary>
     [Parameter] public EventCallback<ResourceNode> Reloaded { get; set; }
     /// <summary>ОК завершает подтверждённый выбор даже при неизменённой записи.</summary>
@@ -200,9 +204,6 @@
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete };
     private readonly ClayToolbarButtonOptions _copy = new() { Text = "Копировать", Icon = Icons.Material.Filled.ContentCopy };
     private readonly ClayToolbarButtonOptions _export = new() { Text = "Экспорт", Icon = Icons.Material.Filled.OpenInNew };
-    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
-    private readonly ClayToolbarButtonOptions _apply = new() { Text = "Применить", Icon = Icons.Material.Filled.Save };
-    private readonly ClayToolbarButtonOptions _reset = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     [Inject] private ResourceDetails Details { get; set; } = null!;
     [Inject] private Clayzor.Lib.Web.DBSelect.Equipment.ResourceSelectDataSource Parents { get; set; } = null!;
     [Inject] private Clayzor.Lib.Web.DBSelect.Employees.EmployeeSelectDataSource Employees { get; set; } = null!;
@@ -474,10 +475,12 @@
     /// <summary>Подтверждение ухода с несохранённой карточки.</summary>
     public Task<bool> CanLeaveAsync() => ConfirmCancelAsync(false);
 
-    private async Task<bool> ConfirmCancelAsync(bool button)
+    private async Task ReloadCardAsync() => await ConfirmCancelAsync(false, reload: true);
+
+    private async Task<bool> ConfirmCancelAsync(bool button, bool reload = false)
     {
         if (_disposed || _cancelPending || _saving || _people?.Busy == true || _editingUnit) return false;
-        if (!Modified) return true;
+        if (!reload && !Modified) return true;
         var source = Row;
         var revision = (_nameRevision, _scale, _fields, _extra, _rights?.Changes(), _scales.Revision);
         bool Current() => !_disposed && ReferenceEquals(source, Row) &&
@@ -485,19 +488,22 @@
         _cancelPending = true;
         try
         {
-            var decision = await ShowDialogAsync<ClayEditorCancelDialog>("Несохранённые изменения",
-                new DialogParameters
-                {
-                    [nameof(ClayEditorCancelDialog.CloseText)] = Embedded && button ? "Отменить правки" : "Закрыть без сохранения",
-                    [nameof(ClayEditorCancelDialog.AllowReset)] = !(_uncertain && Creating),
-                    [nameof(ClayEditorCancelDialog.ResetText)] = Creating ? "Вернуть начальные значения" : "Отменить мои изменения и загрузить из БД"
-                }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
-            if (decision is not { Canceled: false, Data: ClayEditorCancelChoice choice } || !Current()) return false;
-            if (choice == ClayEditorCancelChoice.CloseWithoutSaving)
+            if (!reload)
             {
-                if (!_uncertain || !Embedded || !button) return true;
+                var decision = await ShowDialogAsync<ClayEditorCancelDialog>("Несохранённые изменения",
+                    new DialogParameters
+                    {
+                        [nameof(ClayEditorCancelDialog.CloseText)] = Embedded && button ? "Отменить правки" : "Закрыть без сохранения",
+                        [nameof(ClayEditorCancelDialog.AllowReset)] = !(_uncertain && Creating),
+                        [nameof(ClayEditorCancelDialog.ResetText)] = Creating ? "Вернуть начальные значения" : "Отменить мои изменения и загрузить из БД"
+                    }, new DialogOptionsEx { DragMode = MudDialogDragMode.Simple, BackdropClick = false });
+                if (decision is not { Canceled: false, Data: ClayEditorCancelChoice choice } || !Current()) return false;
+                if (choice == ClayEditorCancelChoice.CloseWithoutSaving)
+                {
+                    if (!_uncertain || !Embedded || !button) return true;
+                }
+                else if (choice != ClayEditorCancelChoice.ResetAndStay) return false;
             }
-            else if (choice != ClayEditorCancelChoice.ResetAndStay) return false;
             if (Creating)
             {
                 Reset();
@@ -640,7 +646,8 @@
                 _scale = OriginalScale;
             }
             writing = false;
-            await Saved.InvokeAsync(result);
+            if (!close && Applied.HasDelegate) await Applied.InvokeAsync(result);
+            else await Saved.InvokeAsync(result);
             if (close) await Close.InvokeAsync();
         }
         catch (FormatException e) { _error = e.Message; }
