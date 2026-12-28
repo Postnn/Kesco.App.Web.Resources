@@ -280,15 +280,33 @@
             {
                 SelectionMode = entry.Multiple ? ClayTreeSelectionMode.Multiple : ClayTreeSelectionMode.Single,
                 IsChecked = node => _checks.Any(x => x.Id.ToString() == node.Id),
-                ToggleCheckedAsync = node =>
+                ToggleCheckedAsync = async node =>
                 {
                     if (ReferenceEquals(entry, _entry) && Multiple && Enabled && !_busy && !Dirty && node.RawId is int id)
                     {
                         if (_checks.FirstOrDefault(x => x.Id == id) is { } existing) Remove(existing);
-                        else if (IsSelectable(id)) _checks = Choice(_tree!.Find(id)!).Toggle(_checks);
+                        else if (IsSelectable(id))
+                        {
+                            var token = _pending!.Token;
+                            var previous = _checks;
+                            var version = _revision;
+                            var input = _inputRevision;
+                            _sending = true;
+                            try
+                            {
+                                var rows = await ResourceSearch.ChoicesAsync(ResourcesDb, _applied!,
+                                    [..previous.Select(x => x.Id), id], token);
+                                if (!token.IsCancellationRequested && version == _revision && input == _inputRevision && previous == _checks)
+                                    _checks = BranchChoice.ToggleSnapshot(previous, id, rows.Select(Choice), false, node.Left, node.Right);
+                            }
+                            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                            catch (SqlException) { /* ClayErrorBar */ }
+                            catch (FormatException error) { if (version == _revision) _message = error.Message; }
+                            finally { if (version == _revision) _sending = false; }
+                        }
                         else _message = "Узел показан только для навигации.";
                     }
-                    return InvokeAsync(StateHasChanged);
+                    await InvokeAsync(StateHasChanged);
                 },
                 TreeId = $"resources-{CurrentUser.Id}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
                 SelectSql = SQLQueries.SELECT_ResourceTree, HierarchyMode = ClayTreeHierarchyMode.NestedSet,
@@ -411,7 +429,9 @@
     {
         if (!Enabled || _busy || Picker || _entry!.Scope.Roots.Count != 0 || node.RawId is not int id ||
             _tree?.Find(id) is not { } source) return false;
-        if (_applied?.HasTreeFilter == true || _persons.Enabled || Dirty || _applied?.Restore != null)
+        if (_card?.Modified == true)
+            _message = "Завершите редактирование перед перемещением.";
+        else if (_applied?.HasTreeFilter == true || _persons.Enabled || Dirty || _applied?.Restore != null)
             _message = "Перед перемещением сбросьте фильтр и обновите дерево.";
         else if (target == null)
             _message = "Перемещение на верхний уровень невозможно.";
@@ -425,7 +445,7 @@
                 var error = await ResourceSearch.MoveAsync(ResourcesDb, CurrentUser.Id, source, target, reorder, ct);
                 if (version != _revision) return false;
                 _message = error;
-                if (error == null) _selected = null;
+                if (error == null && _card?.Modified != true) _selected = null;
                 await InvokeAsync(StateHasChanged);
                 return error == null;
             }
