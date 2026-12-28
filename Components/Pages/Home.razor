@@ -60,12 +60,12 @@
                 <ClayTreeView @key="_tree" @ref="_view" Options="_options" DataSource="_tree" CustomStateStore="_tree"
                               OnNodeClick="SelectNode">
                     <NodeTemplate Context="node">
-                        @if (Picker && CanChoose(node))
+                        @if (Picker && !Multiple && CanChoose(node))
                         {
                             <ClayButton Text="Выбрать ресурс" Icon="@Icons.Material.Filled.ArrowBack"
                                         OnClick="@(() => ReturnAsync((int)node.RawId!))" />
                         }
-                        <span class="clay-tree-node-text" data-clay-tree-caption
+                        <span class="clay-tree-node-text" data-clay-tree-caption title="@node.Text"
                               @onclick="@(() => _view!.SelectNodeAsync(node))" @onclick:stopPropagation="true"
                               @ondblclick="@(() => ReturnAsync((int)node.RawId!))"><span class="resource-code">(@node.Id)</span> @node.Text</span>
                         @if (!Picker && CurrentUser != null && node.RawId is int code && _tree.Find(code) is { } resource)
@@ -104,7 +104,7 @@
                                                   Area="_applied" Existing="OpenExisting" PersonIds="_entry.Organisations" />
                                 </CascadingValue>
                             }
-                            else
+                            else if (!Multiple)
                             {
                                 <MudText Typo="Typo.h5" HtmlTag="h2" Class="clay-page-title mt-2 mb-3">@row.Name</MudText>
                                 <MudText>Код ресурса: @row.Id</MudText>
@@ -113,6 +113,23 @@
                             }
                         }
                     }
+                }
+                @if (Multiple)
+                {
+                    <div class="clay-search-selection">
+                        <span>Выбрано: @_checks.Length</span>
+                        @foreach (var choice in _checks)
+                        {
+                            <ClayButton Text="@choice.Name" Icon="@Icons.Material.Filled.Close" Disabled="@_sending"
+                                        OnClick="@(() => Remove(choice))" />
+                        }
+                        @if (BranchChoice.Conflict(_checks))
+                        {
+                            <span role="alert">Уберите родительский или дочерний узел.</span>
+                        }
+                        <ClayButton Text="Сохранить" Icon="@Icons.Material.Filled.Save" OnClick="SaveChecks"
+                                    Disabled="@(!Enabled || Dirty || _busy || BranchChoice.Conflict(_checks))" />
+                    </div>
                 }
                 @if (Picker)
                 {
@@ -214,6 +231,7 @@
         _windowGeneration++;
         _tree = null;
         _entry = null;
+        _checks = [];
         _applied = null;
         _sending = false;
         try
@@ -246,6 +264,9 @@
                 catch (SqlException) { /* DbManager уже показал ошибку. В подсказке останутся коды. */ }
                 if (generation != _revision) return;
             }
+            var initialChecks = await ResourceSearch.ChoicesAsync(ResourcesDb, query, entry.Selected, ct);
+            if (generation != _revision) return;
+            _checks = initialChecks.Select(Choice).ToArray();
             _entry = entry;
             _applied = query;
             _persons = query.Persons;
@@ -257,6 +278,18 @@
             _initialLevelReady = false;
             _options = new ClayTreeOptions
             {
+                SelectionMode = entry.Multiple ? ClayTreeSelectionMode.Multiple : ClayTreeSelectionMode.Single,
+                IsChecked = node => _checks.Any(x => x.Id.ToString() == node.Id),
+                ToggleCheckedAsync = node =>
+                {
+                    if (ReferenceEquals(entry, _entry) && Multiple && Enabled && !_busy && !Dirty && node.RawId is int id)
+                    {
+                        if (_checks.FirstOrDefault(x => x.Id == id) is { } existing) Remove(existing);
+                        else if (IsSelectable(id)) _checks = Choice(_tree!.Find(id)!).Toggle(_checks);
+                        else _message = "Узел показан только для навигации.";
+                    }
+                    return InvokeAsync(StateHasChanged);
+                },
                 TreeId = $"resources-{CurrentUser.Id}-{entry.Clid}-" + string.Join("-", entry.Scope.Roots.Select(x => x.Id)),
                 SelectSql = SQLQueries.SELECT_ResourceTree, HierarchyMode = ClayTreeHierarchyMode.NestedSet,
                 RootId = _persons,
@@ -530,9 +563,44 @@
         });
     }
 
+    private bool Multiple => _entry?.Multiple == true;
+    private BranchChoice[] _checks = [];
+    private static BranchChoice Choice(ResourceNode row) => new(row.Id, row.Name, row.Left, row.Right);
+    private void Remove(BranchChoice row)
+    {
+        if (!_sending) _checks = _checks.Where(x => x != row).ToArray();
+    }
+
+    private async Task SaveChecks()
+    {
+        if (!Multiple || !Enabled || Dirty || _busy || BranchChoice.Conflict(_checks)) return;
+        var version = _revision;
+        var input = _inputRevision;
+        var token = _pending!.Token;
+        var rows = _checks.OrderBy(x => x.Id).ToArray();
+        var ids = rows.Select(x => x.Id).ToArray();
+        _sending = true;
+        var sent = false;
+        try
+        {
+            var fresh = await ResourceSearch.ChoicesAsync(ResourcesDb, _applied!, ids, token);
+            if (version != _revision || input != _inputRevision || Dirty) return;
+            if (!rows.SequenceEqual(fresh.OrderBy(x => x.Id).Select(Choice)))
+                throw new FormatException("Ресурсы изменились. Повторите выбор.");
+            object value = _entry!.Items ? rows.Select(x => new { value = x.Id, label = x.Name }).ToArray() : ids;
+            sent = await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, _entry.RequestId, value);
+            if (!sent && version == _revision) _message = "Нет подтверждения. Повторите передачу того же набора.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (SqlException) { /* ClayErrorBar */ }
+        catch (FormatException e) { if (version == _revision) _message = e.Message; }
+        catch (JSException) { if (version == _revision) _message = "Исходное окно недоступно."; }
+        finally { if (version == _revision) _sending = sent; }
+    }
+
     private async Task ReturnAsync(int id)
     {
-        if (!Picker || !Enabled || _busy || Dirty || !IsSelectable(id)) return;
+        if (Multiple || !Picker || !Enabled || _busy || Dirty || !IsSelectable(id)) return;
         var version = _revision;
         var token = _pending!.Token;
         var inputRevision = _inputRevision;
@@ -551,8 +619,8 @@
                 return;
             }
             sent = _entry!.Return == ResourceReturn.Clay
-                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, _entry.RequestId, id)
-                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, new[] { new { value = id.ToString(System.Globalization.CultureInfo.InvariantCulture), label = "" } }, false);
+                ? await JS.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue", token, _entry.RequestId, _entry.Items ? (object)new[] { new { value = id, label = item.Name } } : id)
+                : await ClayDialogResult.ReturnAsync(JS, Navigation, Config, new[] { new { value = id.ToString(System.Globalization.CultureInfo.InvariantCulture), label = item.Name } }, false);
             if (!sent) _message = "Не удалось передать ресурс в исходное окно.";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

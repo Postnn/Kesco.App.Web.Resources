@@ -23,11 +23,18 @@ public enum ResourceReturn
 public sealed record ResourceEntry(int Clid, ResourceScope Scope, string Text, int? Restore, bool Contains,
     int[]? Organisations, ResourceReturn Return, string? RequestId)
 {
+    /// <summary>Выбор нескольких ресурсов.</summary>
+    public bool Multiple { get; init; }
+    /// <summary>Возврат с полными подписями.</summary>
+    public bool Items { get; init; }
+    /// <summary>Исходные отметки вне временного фильтра.</summary>
+    public int[] Selected { get; init; } = [];
+
     /// <summary>Разбирает параметры именно страницы, не язык searchParams сервиса.</summary>
     public static ResourceEntry Parse(Uri address, IConfiguration config)
     {
         var query = ClayPageQuery.Parse(address, "clid", "resID", "ResourceHowSearch", "requestId", "returnOrigin",
-            "returnAck", "mvc", "callbackUrl", "callbackKey", "control", "return", "buh1s", "search");
+            "returnAck", "mvc", "callbackUrl", "callbackKey", "control", "return", "buh1s", "search", "returnFormat", "selectedid", "selectedids");
         var (scope, orgs) = Clayzor.Lib.Web.DBSelect.Equipment.ResourceWindowScope.Parse(address);
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
         if (!int.TryParse(Read("clid") ?? "0", NumberStyles.None, CultureInfo.InvariantCulture, out var clid))
@@ -42,7 +49,7 @@ public sealed record ResourceEntry(int Clid, ResourceScope Scope, string Text, i
         var result = mode switch
         {
             null or "0" when !clay && !mvc && !query.ContainsKey("buh1s") => ResourceReturn.Browse,
-            "1" when !query.ContainsKey("buh1s") && !mvc && clay => ResourceReturn.Clay,
+            "1" or "2" when !query.ContainsKey("buh1s") && !mvc && clay => ResourceReturn.Clay,
             "1" when !query.ContainsKey("buh1s") && mvc && !clay => ResourceReturn.Mvc,
             "1" when !query.ContainsKey("buh1s") && !clay && !mvc => ResourceReturn.Legacy,
             "3" when !clay && !mvc && Read("buh1s") is { Length: > 0 } number && number.All(char.IsAsciiDigit)
@@ -59,7 +66,16 @@ public sealed record ResourceEntry(int Clid, ResourceScope Scope, string Text, i
         if (result == ResourceReturn.Mvc && (Read("mvc") is not (null or "1" or "4") ||
             string.IsNullOrWhiteSpace(Read("callbackUrl")) || string.IsNullOrWhiteSpace(Read("control"))))
             throw new FormatException("Неполный адрес возврата MVC.");
-        return new(clid, scope, Read("search") ?? "", restore, how == "1", orgs, result, request);
+        if (Read("returnFormat") is not (null or "items" or "ids") ||
+            Read("returnAck") is not (null or "1") ||
+            (Read("returnFormat") != null && result != ResourceReturn.Clay) ||
+            (mode == "2" && Read("selectedid") != null && Read("selectedids") != null))
+            throw new FormatException("Конфликт параметров выбора.");
+        return new(clid, scope, Read("search") ?? "", restore, how == "1", orgs, result, request)
+        {
+            Multiple = mode == "2", Items = Read("returnFormat") == "items",
+            Selected = mode == "2" ? Clayzor.Lib.Entities.Tree.BranchChoice.Codes(Read("selectedids") ?? Read("selectedid")) : []
+        };
     }
 
     /// <summary>Применяет настройки текущего CLID перед списками из адреса окна.</summary>
