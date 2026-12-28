@@ -5,8 +5,9 @@
 @inject DbManager Db
 @inject ResourceSelectDataSource Source
 
-<MudDialog>
+<MudDialog DefaultFocus="DefaultFocus.LastChild">
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <MudText>Удалить ресурс «@Row.Name» (код @Row.Id)?</MudText>
         <MudRadioGroup T="string" @bind-Value="_mode">
             <MudRadio T="string" Value="@("delete")">Удалить без замены</MudRadio>
@@ -23,8 +24,11 @@
         }
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_cancel" Disabled="_busy" OnClick="@(() => Dialog.Cancel())" />
-        <ClayToolbarButton Options="_delete" Disabled="@(!Ready)" OnClick="DeleteAsync" />
+        <ClayDialogActions OnCancel="@(() => Dialog.Cancel())" CancelDisabled="_busy">
+            <Leading>
+                <ClayToolbarButton Options="_delete" Disabled="@(!Ready)" OnClick="DeleteAsync" />
+            </Leading>
+        </ClayDialogActions>
     </DialogActions>
 </MudDialog>
 
@@ -47,7 +51,6 @@
 
     private readonly ClaySelectOptions _options = new() { Label = "Заменить ресурсом", Required = true };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private string _mode = "";
     private int? _replacement;
     private bool _busy, _failed;
@@ -63,7 +66,7 @@
                 Dialog.Close(DialogResult.Ok(true));
             else _failed = true;
         }
-        catch (SqlException) { _failed = true; }
+        catch (SqlException) { _failed = _warningClosed = true; }
         finally { _busy = false; }
     }
 }

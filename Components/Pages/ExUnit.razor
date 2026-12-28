@@ -2,6 +2,7 @@
 
 <MudDialog Class="resource-unit-dialog">
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <div class="resource-extra-unit">
             @if (_error != null)
             {
@@ -16,13 +17,14 @@
         </div>
     </DialogContent>
     <DialogActions>
-        @if (Initial != null)
-        {
-            <ClayToolbarButton Options="_delete" OnClick="Remove" />
-            <MudSpacer />
-        }
-        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
-        <ClayToolbarButton Options="_ok" OnClick="Accept" />
+        <ClayDialogActions OnConfirm="Accept" OnCancel="@(() => Dialog.Cancel())">
+            <Leading>
+                @if (Initial != null)
+                {
+                    <ClayToolbarButton Options="_delete" OnClick="Remove" />
+                }
+            </Leading>
+        </ClayDialogActions>
     </DialogActions>
 </MudDialog>
 
@@ -44,8 +46,6 @@
     private readonly ClayTextBoxOptions _ratio = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Эквивалент", Required = true };
     private readonly ClayTextBoxOptions _weight = new() { LabelPlacement = ClayLabelPlacement.Left, Label = "Масса брутто" };
     private readonly ClayToolbarButtonOptions _delete = new() { Text = "Удалить", Icon = Icons.Material.Filled.Delete, Color = Color.Error };
-    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private string? _error, _scale, _equivalent, _gross, _amount;
     private int? _unit;
     private bool _finished;

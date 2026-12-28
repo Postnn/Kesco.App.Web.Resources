@@ -5,6 +5,7 @@
 
 <MudDialog Class="resource-org-dialog">
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <div class="resource-org-filter">
             <ClaySelect @ref="_lookup" TItem="PersonLookup" TValue="int?" DataSource="Persons" Options="_options"
                         ValueSelector="@(p => (int?)p.Id)" TextSelector="@(p => p.Name)"
@@ -42,22 +43,21 @@
         </div>
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_clear" Disabled="@(_busy || _error != null)" OnClick="ClearAsync" />
-        <MudSpacer />
-        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
-        <ClayToolbarButton Options="_ok" Disabled="@(_busy || _error != null)" OnClick="Accept" />
+        <ClayDialogActions OnConfirm="Accept" ConfirmDisabled="@(_busy || _sqlFailed || _error != null)" OnCancel="@(() => Dialog.Cancel())">
+            <Leading>
+                <ClayToolbarButton Options="_clear" Disabled="@(_busy || _sqlFailed || _error != null)" OnClick="ClearAsync" />
+            </Leading>
+        </ClayDialogActions>
     </DialogActions>
 </MudDialog>
 
 @code {
-    private bool _warningClosed;
+    private bool _warningClosed, _sqlFailed;
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
     /// <summary>Исходный фильтр остаётся неизменным при отмене.</summary>
     [Parameter, EditorRequired] public ResourcePersons Initial { get; set; } = null!;
     private ClaySelect<PersonLookup, int?> _lookup = null!;
     private readonly ClayToolbarButtonOptions _clear = new() { Text = "Очистить", Icon = Icons.Material.Filled.ClearAll };
-    private readonly ClayToolbarButtonOptions _ok = new() { Text = "ОК", Icon = Icons.Material.Filled.Check, Color = Color.Primary, Variant = Variant.Filled };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Отмена", Icon = Icons.Material.Filled.Close };
     private readonly ClaySelectOptions _options = new() { Label = "Организация", Placeholder = "Введите название организации", AutoSelectSingle = true };
     private readonly List<PersonLookup> _items = [];
     private int? _selected;
@@ -81,7 +81,7 @@
                 _error = "Часть организаций недоступна. Исходный фильтр сохранён.";
             else _items.AddRange(rows);
         }
-        catch (Microsoft.Data.SqlClient.SqlException) { _error = "Фильтр не применён."; }
+        catch (Microsoft.Data.SqlClient.SqlException) { _sqlFailed = true; }
         finally { _busy = false; }
     }
 
@@ -91,7 +91,7 @@
 
     private async Task AddAsync(int? id)
     {
-        if (_busy || _error != null || id == null || _items.Any(x => x.Id == id)) return;
+        if (_busy || _sqlFailed || _error != null || id == null || _items.Any(x => x.Id == id)) return;
         _busy = true;
         _selected = id;
         try
@@ -105,13 +105,13 @@
             }
             else _error = "Организация недоступна. Закройте окно и повторите выбор.";
         }
-        catch (Microsoft.Data.SqlClient.SqlException) { _error = "Фильтр не применён."; }
+        catch (Microsoft.Data.SqlClient.SqlException) { _sqlFailed = true; }
         finally { _selected = null; _busy = false; }
     }
 
     private async Task ClearAsync()
     {
-        if (_busy || _error != null) return;
+        if (_busy || _sqlFailed || _error != null) return;
         _items.Clear();
         _enabled = _all = _unused = false;
         _selected = null;
@@ -127,7 +127,7 @@
 
     private void Accept()
     {
-        if (!_busy && _error == null)
+        if (!_busy && !_sqlFailed && _error == null)
         {
             var filter = new ResourcePersons(_items.Count > 0 ? _enabled : _unused, _all, _items.Select(x => x.Id).ToArray());
             Dialog.Close(DialogResult.Ok(new Selection(filter, _items.ToArray())));

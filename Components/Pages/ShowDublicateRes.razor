@@ -1,5 +1,6 @@
-<MudDialog>
+<MudDialog DefaultFocus="DefaultFocus.LastChild">
     <DialogContent>
+        <Clayzor.Lib.Web.Controls.Components.ClayErrorBar InDialog="true" />
         <MudText Class="mb-2">Проверьте найденные ресурсы. «Это оно» выбирает существующий ресурс без сохранения текущих изменений.</MudText>
         <ClayGrid TEntity="ResourceDuplicate" Items="Matches" Options="_grid">
             <ColumnDefs>
@@ -23,8 +24,8 @@
         </ClayGrid>
     </DialogContent>
     <DialogActions>
-        <ClayToolbarButton Options="_cancel" OnClick="@(() => Dialog.Cancel())" />
-        <ClayToolbarButton Options="_save" OnClick="@(() => Finish(0))" />
+        <ClayDialogActions OnConfirm="@(() => Finish(0))" ConfirmText="Ресурса нет в списке"
+                           OnCancel="@(() => Dialog.Cancel())" CancelText="Продолжить редактирование" />
     </DialogActions>
 </MudDialog>
 
@@ -34,8 +35,6 @@
     [Parameter, EditorRequired] public ResourceDuplicate[] Matches { get; set; } = [];
     private readonly ClayGridOptions _grid = new() { Id = "resource-duplicates", ShowToolbar = false, ShowAddButton = false, ShowPagination = false, AutoHeight = true };
     private readonly ClayToolbarButtonOptions _choose = new() { Text = "Это оно", Icon = Icons.Material.Filled.ArrowBack };
-    private readonly ClayToolbarButtonOptions _cancel = new() { Text = "Продолжить редактирование" };
-    private readonly ClayToolbarButtonOptions _save = new() { Text = "Ресурса нет в списке", Icon = Icons.Material.Filled.Check };
     private bool _finished;
     private void Finish(int id)
     {

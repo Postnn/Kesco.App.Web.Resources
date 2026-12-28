@@ -127,13 +127,13 @@
                         {
                             <span role="alert">Уберите родительский или дочерний узел.</span>
                         }
-                        <ClayButton Text="Сохранить" Icon="@Icons.Material.Filled.Save" OnClick="SaveChecks"
-                                    Disabled="@(!Enabled || Dirty || _busy || BranchChoice.Conflict(_checks))" />
                     </div>
                 }
                 @if (Picker)
                 {
-                    <ClayButton Icon="@Icons.Material.Filled.Close" Text="Отмена" Disabled="@_sending" OnClick="CancelAsync" />
+                    <ClayDialogActions OnConfirm="SaveChecks" ShowConfirm="Multiple"
+                                       ConfirmDisabled="@(!Enabled || Dirty || _busy || BranchChoice.Conflict(_checks))"
+                                       OnCancel="CancelAsync" CancelDisabled="@_sending" />
                 }
             </div>
         </Details>
